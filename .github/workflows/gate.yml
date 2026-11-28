@@ -40,7 +40,7 @@ jobs:
           POSTGRES_PASSWORD: fixture-admin
         ports:
           - 55432:5432
-        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
     env:
       UV_CACHE_DIR: ${{ github.workspace }}/backend/.local/uv-cache
       UV_LINK_MODE: copy
@@ -89,7 +89,7 @@ jobs:
           export NPM_CONFIG_CACHE="$PWD/backend/.local/npm-cache"
           export NPM_CONFIG_USERCONFIG="$PWD/backend/.local/npmrc"
           export FIREBASE_CLI_DISABLE_USAGE=true
-          backend/.venv/bin/python -m grantum_api.seed
+          (cd backend && .venv/bin/python -m grantum_api.seed)
           node backend/.local/firebase-cli/node_modules/firebase-tools/lib/bin/firebase.js \
             emulators:exec --only auth --project demo-grantum-local --config backend/firebase.json \
             'node scripts/verify-connected.mjs'
