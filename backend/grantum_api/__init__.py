@@ -10,7 +10,7 @@ from werkzeug.exceptions import HTTPException
 from .auth import firebase_verifier
 from .config import Settings
 
-EXPECTED_SCHEMA_REVISION = "0006"
+EXPECTED_SCHEMA_REVISION = "0007"
 
 
 def create_app(settings=None, *, test_verifier=None):

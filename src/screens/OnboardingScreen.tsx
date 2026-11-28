@@ -157,7 +157,7 @@ export default function OnboardingScreen() {
               onPress={() => setIndex((current) => Math.max(0, current - 1))}
             />
             <AppButton
-              label={final ? 'Get started' : 'Next'}
+              label={final ? (isReplay ? 'Finish tour' : 'Explore sample workspace') : 'Next'}
               variant="primary"
               isLoading={final && !replayReturnPath && grants.isPending}
               disabled={final && !replayReturnPath && !grants.data?.length}

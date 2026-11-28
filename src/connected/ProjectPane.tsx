@@ -143,9 +143,12 @@ function ProjectForm({
   return (
     <Card>
       <AppText variant="h3">{project ? project.name : 'New project'}</AppText>
+      {project?.projectType && <AppText>Project type · {project.projectType}</AppText>}
+      {project?.projectRole && <AppText>Your role · {project.projectRole}</AppText>}
       {project && (
         <AppText color="muted">
-          Role · {project.role} · Version {project.version}
+          {project.projectRole ? 'Workspace access' : 'Role'} · {project.role} · Version{' '}
+          {project.version}
         </AppText>
       )}
       {fields.map(([key, label, max]) => (

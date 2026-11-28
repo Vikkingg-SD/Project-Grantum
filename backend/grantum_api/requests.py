@@ -18,7 +18,7 @@ def parse(model):
         abort(422, "Check the required fields, sizes, and allowed values.")
 
 
-def account(*, create=False):
+def account(*, create=False, lock=False):
     identity = request_identity(current_app.extensions["grantum_verifier"])
     if create:
         g.db.execute(
@@ -26,7 +26,8 @@ def account(*, create=False):
             .values(id=new_id(), subject=identity.subject, display_name=identity.name)
             .on_conflict_do_nothing(index_elements=[Account.subject])
         )
-    actor = g.db.scalar(select(Account).where(Account.subject == identity.subject))
+    query = select(Account).where(Account.subject == identity.subject)
+    actor = g.db.scalar(query.with_for_update() if lock else query)
     if not actor:
         abort(401, "Start a Grantum session first.")
     if actor.suspended:

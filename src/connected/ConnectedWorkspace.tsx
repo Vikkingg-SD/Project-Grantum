@@ -1,17 +1,27 @@
 import { useEffect, useState } from 'react';
 import { AppState, ScrollView, StyleSheet, View } from 'react-native';
 import { ApiError } from '@/api/client';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { onAuthStateChanged, signInWithEmailAndPassword, signOut, type User } from '@firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  signOut,
+  type User,
+} from '@firebase/auth';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppButton } from '@/components/atoms/AppButton';
-import { AppInput } from '@/components/atoms/AppInput';
 import { AppText } from '@/components/atoms/AppText';
 import { useThemeStore } from '@/store/useThemeStore';
-import { connectedApi, uuidPattern, type Dashboard, type Session } from './api';
-import { grantumAuth, localAuthOrigin } from './firebaseSession';
-import { googleLogin } from './googleLogin';
+import {
+  connectedApi,
+  uuidPattern,
+  type Dashboard,
+  type OnboardingInput,
+  type Session,
+} from './api';
+import { grantumAuth } from './firebaseSession';
+import { CompleteOnboarding, OnboardingCredentials, OnboardingWelcome } from './OnboardingPane';
 import { actionStyles, ActionMessage, Card, QueryMessage, useAction } from './ui';
 import { DiscoveryPane, WorksPane } from './DiscoveryPane';
 import { ProjectPane } from './ProjectPane';
@@ -33,10 +43,27 @@ const views = [
 ] as const;
 type ViewName = (typeof views)[number];
 
-export function ConnectedWorkspace() {
+export function ConnectedWorkspace({
+  entry = 'welcome',
+}: {
+  entry?: 'welcome' | 'signup' | 'signin';
+}) {
   const [firebaseUser, setFirebaseUser] = useState<User | null | undefined>(undefined);
   const [authError, setAuthError] = useState('');
+  const [registering, setRegistering] = useState(false);
+  const [registration, setRegistration] = useState<{
+    uid: string;
+    input: OnboardingInput;
+    error: string;
+  }>();
   const queryClient = useQueryClient();
+  const router = useRouter();
+  const { view, attemptId, grantId } = useLocalSearchParams<{
+    view?: string;
+    attemptId?: string;
+    grantId?: string;
+  }>();
+  const workspaceParams = { view, attemptId, grantId };
 
   useEffect(() => {
     let active = true;
@@ -69,7 +96,7 @@ export function ConnectedWorkspace() {
         throw error;
       }
     },
-    enabled: Boolean(firebaseUser),
+    enabled: Boolean(firebaseUser) && !registering,
     staleTime: 0,
     refetchOnMount: 'always',
     refetchOnWindowFocus: 'always',
@@ -94,13 +121,48 @@ export function ConnectedWorkspace() {
   async function logout() {
     await queryClient.cancelQueries({ queryKey: ['connected'] });
     await signOut(grantumAuth());
+    setRegistration(undefined);
     queryClient.removeQueries({ queryKey: ['connected'] });
+  }
+
+  async function saveSession(uid: string, member: Session) {
+    const key = ['connected', 'session', uid];
+    await queryClient.cancelQueries({ queryKey: key });
+    queryClient.setQueryData(key, { member, denied: null });
+  }
+
+  async function register(email: string, password: string, input: OnboardingInput) {
+    setRegistering(true);
+    try {
+      const { user } = await createUserWithEmailAndPassword(grantumAuth(), email, password);
+      const api = connectedApi(user);
+      try {
+        await api.session();
+        await saveSession(user.uid, await api.finishOnboarding(input));
+      } catch (error) {
+        setRegistration({
+          uid: user.uid,
+          input,
+          error: error instanceof Error ? error.message : 'Retry saving your workspace.',
+        });
+      }
+    } finally {
+      setRegistering(false);
+    }
+  }
+
+  if (entry !== 'welcome' && session.data?.member?.isOnboarded && !registering) {
+    return <Redirect href={{ pathname: '/connected', params: workspaceParams }} />;
   }
 
   return (
     <SafeAreaView style={styles.viewport}>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
-        <AppText variant="h1" color="primary">
+        <AppText
+          variant="h1"
+          color="primary"
+          style={!session.data?.member?.isOnboarded && styles.onboardingBrand}
+        >
           Grantum
         </AppText>
         {authError ? (
@@ -109,8 +171,27 @@ export function ConnectedWorkspace() {
           </AppText>
         ) : firebaseUser === undefined ? (
           <AppText>Checking your session…</AppText>
-        ) : !firebaseUser ? (
-          <LoginPane />
+        ) : !firebaseUser || registering ? (
+          entry === 'welcome' ? (
+            <OnboardingWelcome
+              start={() => router.push({ pathname: '/signup', params: workspaceParams })}
+              signIn={() =>
+                router.push({ pathname: '/signup', params: { ...workspaceParams, mode: 'signin' } })
+              }
+            />
+          ) : (
+            <OnboardingCredentials
+              key={entry}
+              signIn={entry === 'signin'}
+              changeMode={() =>
+                router.replace({
+                  pathname: '/signup',
+                  params: { ...workspaceParams, mode: entry === 'signup' ? 'signin' : undefined },
+                })
+              }
+              register={register}
+            />
+          )
         ) : !session.data?.member ? (
           <View style={actionStyles.block}>
             <QueryMessage
@@ -120,6 +201,15 @@ export function ConnectedWorkspace() {
             />
             <AppButton label="Sign out" onPress={() => void logout()} />
           </View>
+        ) : !session.data.member.isOnboarded ? (
+          <CompleteOnboarding
+            key={firebaseUser.uid}
+            member={session.data.member}
+            api={connectedApi(firebaseUser)}
+            draft={registration?.uid === firebaseUser.uid ? registration : undefined}
+            saved={(member) => void saveSession(firebaseUser.uid, member)}
+            logout={logout}
+          />
         ) : (
           <SignedIn
             key={firebaseUser.uid}
@@ -130,58 +220,6 @@ export function ConnectedWorkspace() {
         )}
       </ScrollView>
     </SafeAreaView>
-  );
-}
-
-function LoginPane() {
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const action = useAction();
-  return (
-    <Card>
-      <AppText variant="h2">Sign in to your workspace</AppText>
-      {localAuthOrigin ? (
-        <>
-          <AppText color="muted">
-            Sign in with a test account from the local Firebase emulator.
-          </AppText>
-          <AppInput
-            label="Test account email"
-            value={email}
-            onChangeText={setEmail}
-            keyboardType="email-address"
-            autoCapitalize="none"
-          />
-          <AppInput
-            label="Test account password"
-            value={password}
-            onChangeText={setPassword}
-            secureTextEntry
-            autoCapitalize="none"
-          />
-          <AppButton
-            label="Sign in to local Grantum"
-            variant="primary"
-            disabled={!email.trim() || !password}
-            isLoading={action.busy}
-            onPress={() =>
-              void action.run(async () => {
-                await signInWithEmailAndPassword(grantumAuth(), email.trim(), password);
-                setPassword('');
-              })
-            }
-          />
-        </>
-      ) : (
-        <AppButton
-          label="Sign in with Google"
-          variant="primary"
-          isLoading={action.busy}
-          onPress={() => void action.run(googleLogin)}
-        />
-      )}
-      <ActionMessage action={action} />
-    </Card>
   );
 }
 
@@ -213,30 +251,6 @@ function SignedIn({
   }
   function openAttempt(id: string, grantId: string) {
     open('Application', id, grantId);
-  }
-
-  if (!member.isOnboarded) {
-    return (
-      <Card>
-        <AppText variant="h2">Welcome, {member.displayName}</AppText>
-        <AppText>Create a project and keep each application separate.</AppText>
-        <AppButton
-          label="Set up my workspace"
-          variant="primary"
-          onPress={() =>
-            void action.run(async () => {
-              await api.post('/auth/onboarding');
-              await queryClient.invalidateQueries({
-                queryKey: ['connected', 'session', firebaseUser.uid],
-              });
-            })
-          }
-          isLoading={action.busy}
-        />
-        <AppButton label="Sign out" onPress={() => void action.run(logout)} />
-        <ActionMessage action={action} />
-      </Card>
-    );
   }
 
   const navigation: ViewName[] = [
@@ -394,6 +408,7 @@ function DashboardPane({
 
 const styles = StyleSheet.create({
   viewport: { flex: 1 },
+  onboardingBrand: { maxWidth: 560, width: '100%', alignSelf: 'center' },
   content: {
     gap: 16,
     paddingHorizontal: 16,
