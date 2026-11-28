@@ -53,26 +53,54 @@ export default function DiscoveryScreen() {
   const stages = useDiscoveryFilterStore((state) => state.stages);
   const participations = useDiscoveryFilterStore((state) => state.participations);
   const teamSizes = useDiscoveryFilterStore((state) => state.teamSizes);
+  const savedOnly = useDiscoveryFilterStore((state) => state.savedOnly);
   const setQuery = useDiscoveryFilterStore((state) => state.setQuery);
   const toggleRegion = useDiscoveryFilterStore((state) => state.toggleRegion);
   const toggleCategory = useDiscoveryFilterStore((state) => state.toggleCategory);
   const toggleStage = useDiscoveryFilterStore((state) => state.toggleStage);
   const toggleParticipation = useDiscoveryFilterStore((state) => state.toggleParticipation);
   const toggleTeamSize = useDiscoveryFilterStore((state) => state.toggleTeamSize);
+  const toggleSavedOnly = useDiscoveryFilterStore((state) => state.toggleSavedOnly);
   const resetFilters = useDiscoveryFilterStore((state) => state.reset);
+
+  const savedGrantIds = useWorkspaceStore((state) => state.savedGrantIds);
+  const toggleSavedGrant = useWorkspaceStore((state) => state.toggleSavedGrant);
+  const recordGrantVisit = useWorkspaceStore((state) => state.recordGrantVisit);
+  const selectActiveApplication = useWorkspaceStore((state) => state.selectActiveApplication);
 
   const [selectedGrant, setSelectedGrant] = useState<Grant | null>(null);
   const grants = useGrants({ q: query, region: regions, category: categories });
   const visibleGrants = useMemo(
-    () => filterGrants(grants.data ?? [], { stages, participations, teamSizes }),
-    [grants.data, participations, stages, teamSizes]
+    () =>
+      filterGrants(grants.data ?? [], {
+        stages,
+        participations,
+        teamSizes,
+        savedOnly,
+        savedGrantIds,
+      }),
+    [grants.data, participations, savedGrantIds, savedOnly, stages, teamSizes]
   );
   const activeFilters = useMemo<GrantFilters>(
-    () => ({ query, regions, categories, stages, participations, teamSizes }),
-    [categories, participations, query, regions, stages, teamSizes]
+    () => ({
+      query,
+      regions,
+      categories,
+      stages,
+      participations,
+      teamSizes,
+      savedOnly,
+      savedGrantIds,
+    }),
+    [categories, participations, query, regions, savedGrantIds, savedOnly, stages, teamSizes]
   );
   const activeFilterCount =
-    regions.length + categories.length + stages.length + participations.length + teamSizes.length;
+    regions.length +
+    categories.length +
+    stages.length +
+    participations.length +
+    teamSizes.length +
+    (savedOnly ? 1 : 0);
   const hasActiveSearchOrFilters = activeFilterCount > 0 || query.trim().length > 0;
 
   const fullSelectedFacets = useMemo(
@@ -119,16 +147,28 @@ export default function DiscoveryScreen() {
         value,
         onRemove: () => toggleTeamSize(value),
       })),
+      ...(savedOnly
+        ? [
+            {
+              key: 'savedOnly',
+              group: 'Library',
+              value: 'Saved',
+              onRemove: () => toggleSavedOnly(),
+            },
+          ]
+        : []),
     ],
     [
       categories,
       participations,
       regions,
+      savedOnly,
       stages,
       teamSizes,
       toggleCategory,
       toggleParticipation,
       toggleRegion,
+      toggleSavedOnly,
       toggleStage,
       toggleTeamSize,
     ]
@@ -144,16 +184,24 @@ export default function DiscoveryScreen() {
         activeApplication?.projectId === projectId && activeApplication.grantId === grantId
           ? activeApplication
           : ensureWorkSlot(projectId, grantId);
+      selectActiveApplication(attempt.id);
       setSelectedGrant(null);
       navigation.navigateTo('drafting', grantId, attempt.id);
     },
-    [activeApplication, activeProjectId, ensureWorkSlot, navigation]
+    [activeApplication, activeProjectId, ensureWorkSlot, navigation, selectActiveApplication]
+  );
+  const handleSelectGrant = useCallback(
+    (grant: Grant) => {
+      recordGrantVisit(grant.id, grant.matchPct);
+      setSelectedGrant(grant);
+    },
+    [recordGrantVisit]
   );
   const openDraft = useCallback((grant: Grant) => openDraftById(grant.id), [openDraftById]);
 
   const filterSummaryText = (() => {
     const countLabel = `${visibleGrants.length} ${visibleGrants.length === 1 ? 'opportunity' : 'opportunities'}`;
-    if (regions.length + categories.length === 0 && !query.trim() && grants.data) {
+    if (regions.length + categories.length === 0 && !savedOnly && !query.trim() && grants.data) {
       return `Showing ${visibleGrants.length} of ${grants.data.length} opportunities · ${activeFilterCount} ${activeFilterCount === 1 ? 'filter' : 'filters'} active`;
     }
     const parts = [countLabel];
@@ -183,7 +231,7 @@ export default function DiscoveryScreen() {
             />
           ) : null}
         </View>
-        <WorkspaceStudioBar />
+        <WorkspaceStudioBar mode="dashboard" />
         <AppInput
           accessibilityLabel="Search the grant index"
           placeholder="Search grants"
@@ -258,6 +306,12 @@ export default function DiscoveryScreen() {
                 <AppButton label="Reset" variant="ghost" onPress={resetFilters} />
               </View>
               <FilterFieldGroup
+                label="Library"
+                options={['Saved']}
+                selected={savedOnly ? ['Saved'] : []}
+                onToggle={() => toggleSavedOnly()}
+              />
+              <FilterFieldGroup
                 label="Region"
                 options={REGION_OPTIONS}
                 selected={regions}
@@ -311,9 +365,11 @@ export default function DiscoveryScreen() {
             ) : (
               <GrantDiscoveryGrid
                 grants={visibleGrants}
-                onSelect={setSelectedGrant}
+                onSelect={handleSelectGrant}
                 onApply={openDraft}
                 activeFilters={activeFilters}
+                savedGrantIds={savedGrantIds}
+                onToggleSave={(grant) => toggleSavedGrant(grant.id)}
               />
             )}
           </View>
@@ -327,6 +383,8 @@ export default function DiscoveryScreen() {
         <GrantDetailModalSheet
           grant={selectedGrant}
           onApply={openDraft}
+          saved={Boolean(selectedGrant && savedGrantIds.includes(selectedGrant.id))}
+          onToggleSave={(grant) => toggleSavedGrant(grant.id)}
           onOpenProfile={() => {
             setSelectedGrant(null);
             router.push('/project-profile');

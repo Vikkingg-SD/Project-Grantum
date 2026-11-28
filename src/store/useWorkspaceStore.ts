@@ -6,6 +6,7 @@ import { ENV } from '@/config/env';
 import { MOCK_AWARD_APPLICATION_ID } from '@/mock/seeds';
 import { isWorkSlotReadyToFinish } from '@/utils/drafting';
 import { acknowledgeNotificationId, isNotificationReadIdList } from '@/utils/notifications';
+import type { VisitedGrantRecord } from '@/utils/dashboardStats';
 import { useWorkbenchStore } from './useWorkbenchStore';
 import type {
   AdminAuditEntry,
@@ -209,9 +210,33 @@ interface PersistedSlice {
   adminQueue?: AdminQueueItem[];
   adminAuditLog?: AdminAuditEntry[];
   profileAudits?: Record<string, ProjectProfileAuditRecord>;
+  savedGrantIds?: string[];
+  visitedGrants?: Record<string, VisitedGrantRecord>;
+  userStartedApplicationIds?: string[];
+  activeChosenApplicationId?: string | null;
+  awardedApplicationIds?: string[];
 }
 
 const VALID_ROLES = new Set<CoWorkRole>(['owner', 'editor', 'reviewer', 'viewer']);
+
+function isStringIdList(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.every((item) => typeof item === 'string' && item.trim().length > 0 && item.length <= 160)
+  );
+}
+
+function isVisitedGrantMap(value: unknown): value is Record<string, VisitedGrantRecord> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  return Object.entries(value as Record<string, unknown>).every(
+    ([grantId, entry]) =>
+      Boolean(grantId.trim()) &&
+      Boolean(entry && typeof entry === 'object' && !Array.isArray(entry)) &&
+      typeof (entry as VisitedGrantRecord).matchPct === 'number' &&
+      Number.isFinite((entry as VisitedGrantRecord).matchPct) &&
+      typeof (entry as VisitedGrantRecord).visitedAt === 'string'
+  );
+}
 
 function sanitizeProjectRoles(
   raw: Record<string, CoWorkRole> | undefined,
@@ -268,6 +293,15 @@ export interface WorkspaceStoreState {
   adminQueue: AdminQueueItem[];
   adminAuditLog: AdminAuditEntry[];
   profileAudits: Record<string, ProjectProfileAuditRecord>;
+  savedGrantIds: string[];
+  visitedGrants: Record<string, VisitedGrantRecord>;
+  userStartedApplicationIds: string[];
+  activeChosenApplicationId: string | null;
+  awardedApplicationIds: string[];
+  toggleSavedGrant: (grantId: string) => void;
+  recordGrantVisit: (grantId: string, matchPct: number) => void;
+  selectActiveApplication: (applicationId: string) => void;
+  markWorkSlotAwarded: (applicationId: string) => void;
   setActiveProject: (projectId: string) => void;
   saveProjectProfile: (input: {
     projectId: string;
@@ -328,6 +362,15 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       adminQueue: next.adminQueue ?? current.adminQueue,
       adminAuditLog: next.adminAuditLog ?? current.adminAuditLog,
       profileAudits: next.profileAudits ?? current.profileAudits,
+      savedGrantIds: next.savedGrantIds ?? current.savedGrantIds,
+      visitedGrants: next.visitedGrants ?? current.visitedGrants,
+      userStartedApplicationIds:
+        next.userStartedApplicationIds ?? current.userStartedApplicationIds,
+      activeChosenApplicationId:
+        next.activeChosenApplicationId !== undefined
+          ? next.activeChosenApplicationId
+          : current.activeChosenApplicationId,
+      awardedApplicationIds: next.awardedApplicationIds ?? current.awardedApplicationIds,
     };
     return persistence.save(merged, (persistenceStatus) => set({ persistenceStatus }));
   };
@@ -346,8 +389,20 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       updatedAt: new Date().toISOString(),
     });
     const nextWorkspace = addApplication(state.workspace, newApp);
-    const persistenceStatus = persistState({ workspace: nextWorkspace });
-    set({ workspace: nextWorkspace, persistenceStatus });
+    const nextStarted = state.userStartedApplicationIds.includes(newApp.id)
+      ? state.userStartedApplicationIds
+      : [...state.userStartedApplicationIds, newApp.id];
+    const persistenceStatus = persistState({
+      workspace: nextWorkspace,
+      userStartedApplicationIds: nextStarted,
+      activeChosenApplicationId: newApp.id,
+    });
+    set({
+      workspace: nextWorkspace,
+      userStartedApplicationIds: nextStarted,
+      activeChosenApplicationId: newApp.id,
+      persistenceStatus,
+    });
     return newApp;
   };
 
@@ -388,6 +443,87 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     profileAudits: isProfileAuditMap(initialLoad.slice?.profileAudits)
       ? initialLoad.slice.profileAudits
       : {},
+    savedGrantIds: isStringIdList(initialLoad.slice?.savedGrantIds)
+      ? initialLoad.slice.savedGrantIds
+      : [],
+    visitedGrants: isVisitedGrantMap(initialLoad.slice?.visitedGrants)
+      ? initialLoad.slice.visitedGrants
+      : {},
+    userStartedApplicationIds: isStringIdList(initialLoad.slice?.userStartedApplicationIds)
+      ? initialLoad.slice.userStartedApplicationIds
+      : [],
+    activeChosenApplicationId:
+      typeof initialLoad.slice?.activeChosenApplicationId === 'string'
+        ? initialLoad.slice.activeChosenApplicationId
+        : null,
+    awardedApplicationIds: isStringIdList(initialLoad.slice?.awardedApplicationIds)
+      ? initialLoad.slice.awardedApplicationIds
+      : [],
+
+    toggleSavedGrant: (grantId) =>
+      set((state) => {
+        const cleanId = grantId.trim();
+        if (!cleanId) return state;
+        const nextSaved = state.savedGrantIds.includes(cleanId)
+          ? state.savedGrantIds.filter((id) => id !== cleanId)
+          : [...state.savedGrantIds, cleanId];
+        const persistenceStatus = persistState({ savedGrantIds: nextSaved });
+        return { savedGrantIds: nextSaved, persistenceStatus };
+      }),
+
+    recordGrantVisit: (grantId, matchPct) =>
+      set((state) => {
+        const cleanId = grantId.trim();
+        if (!cleanId) return state;
+        const normalizedPct = Number.isFinite(matchPct)
+          ? Math.max(0, Math.min(100, Math.round(matchPct)))
+          : 0;
+        const prev = state.visitedGrants[cleanId];
+        const nextVisited = {
+          ...state.visitedGrants,
+          [cleanId]: {
+            matchPct: prev ? Math.max(prev.matchPct, normalizedPct) : normalizedPct,
+            visitedAt: new Date().toISOString(),
+          },
+        };
+        const persistenceStatus = persistState({ visitedGrants: nextVisited });
+        return { visitedGrants: nextVisited, persistenceStatus };
+      }),
+
+    selectActiveApplication: (applicationId) =>
+      set((state) => {
+        const cleanId = applicationId.trim();
+        if (!cleanId || !state.workspace.applications.some((app) => app.id === cleanId)) {
+          return state;
+        }
+        const nextStarted = state.userStartedApplicationIds.includes(cleanId)
+          ? state.userStartedApplicationIds
+          : [...state.userStartedApplicationIds, cleanId];
+        if (
+          state.activeChosenApplicationId === cleanId &&
+          nextStarted === state.userStartedApplicationIds
+        ) {
+          return state;
+        }
+        const persistenceStatus = persistState({
+          activeChosenApplicationId: cleanId,
+          userStartedApplicationIds: nextStarted,
+        });
+        return {
+          activeChosenApplicationId: cleanId,
+          userStartedApplicationIds: nextStarted,
+          persistenceStatus,
+        };
+      }),
+
+    markWorkSlotAwarded: (applicationId) =>
+      set((state) => {
+        const cleanId = applicationId.trim();
+        if (!cleanId || state.awardedApplicationIds.includes(cleanId)) return state;
+        const nextAwarded = [...state.awardedApplicationIds, cleanId];
+        const persistenceStatus = persistState({ awardedApplicationIds: nextAwarded });
+        return { awardedApplicationIds: nextAwarded, persistenceStatus };
+      }),
 
     setActiveProject: (projectId) =>
       set((state) => {
@@ -787,6 +923,18 @@ export async function hydrateWorkspace() {
         slice.activeRole
       ),
       profileAudits: isProfileAuditMap(slice.profileAudits) ? slice.profileAudits : {},
+      savedGrantIds: isStringIdList(slice.savedGrantIds) ? slice.savedGrantIds : [],
+      visitedGrants: isVisitedGrantMap(slice.visitedGrants) ? slice.visitedGrants : {},
+      userStartedApplicationIds: isStringIdList(slice.userStartedApplicationIds)
+        ? slice.userStartedApplicationIds
+        : [],
+      activeChosenApplicationId:
+        typeof slice.activeChosenApplicationId === 'string'
+          ? slice.activeChosenApplicationId
+          : null,
+      awardedApplicationIds: isStringIdList(slice.awardedApplicationIds)
+        ? slice.awardedApplicationIds
+        : [],
     });
   });
   useWorkspaceStore.setState({ hydrated: true, persistenceStatus: persistence.status });

@@ -35,6 +35,12 @@ def account(*, create=False, lock=False):
     return actor
 
 
+def optional_account():
+    if not request.headers.get("Authorization"):
+        return None
+    return account()
+
+
 def staff():
     actor = account()
     if not actor.staff:

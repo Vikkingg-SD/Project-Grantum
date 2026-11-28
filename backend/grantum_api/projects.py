@@ -3,12 +3,13 @@ from hashlib import sha256
 from typing import get_args
 
 from flask import Blueprint, abort, current_app, g, request
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from .analytics import discard_pending
 from .contracts import (
     AccountSettings,
+    GrantVisitPayload,
     MemberPayload,
     OnboardingPayload,
     ProjectCreate,
@@ -17,8 +18,24 @@ from .contracts import (
     ProjectUpdate,
     VersionPayload,
 )
-from .models import Account, Membership, Opportunity, Project, ProjectRevision, new_id
-from .requests import account, identifier, parse, project_access, require_version
+from .models import (
+    Account,
+    Membership,
+    Opportunity,
+    Project,
+    ProjectRevision,
+    SavedGrant,
+    VisitedGrant,
+    new_id,
+)
+from .requests import (
+    account,
+    identifier,
+    optional_account,
+    parse,
+    project_access,
+    require_version,
+)
 
 routes = Blueprint("projects", __name__)
 
@@ -85,7 +102,7 @@ def finish_onboarding():
     return account_view(actor)
 
 
-def grant_view(grant, *, detail=False):
+def grant_view(grant, *, detail=False, saved=False):
     result = {
         "id": grant.id,
         "title": grant.title,
@@ -96,6 +113,7 @@ def grant_view(grant, *, detail=False):
         "summary": grant.summary,
         "matchPct": 0,
         "category": grant.category,
+        "saved": bool(saved),
     }
     if detail:
         result["requirements"] = grant.requirements
@@ -118,7 +136,25 @@ def grants():
         values = request.args.getlist(field)[:10]
         if values:
             query = query.where(getattr(Opportunity, field).in_([value[:120] for value in values]))
-    return [grant_view(row) for row in g.db.scalars(query.order_by(Opportunity.title).limit(100))]
+    saved_filter = request.args.get("saved", "").strip().lower() in {"1", "true", "yes"}
+    if saved_filter:
+        actor = account()
+        query = query.join(
+            SavedGrant,
+            (SavedGrant.grant_id == Opportunity.id) & (SavedGrant.account_id == actor.id),
+        )
+        saved_ids = set()
+    else:
+        actor = optional_account()
+        saved_ids = (
+            set(g.db.scalars(select(SavedGrant.grant_id).where(SavedGrant.account_id == actor.id)))
+            if actor
+            else set()
+        )
+    return [
+        grant_view(row, saved=True if saved_filter else row.id in saved_ids)
+        for row in g.db.scalars(query.order_by(Opportunity.title).limit(100))
+    ]
 
 
 @routes.get("/grants/<grant_id>")
@@ -126,7 +162,58 @@ def grant(grant_id):
     record = g.db.get(Opportunity, grant_id) if len(grant_id) <= 64 else None
     if not record:
         abort(404, "This opportunity is unavailable.")
-    return grant_view(record, detail=True)
+    actor = optional_account()
+    is_saved = bool(actor and g.db.get(SavedGrant, (actor.id, record.id)) is not None)
+    return grant_view(record, detail=True, saved=is_saved)
+
+
+@routes.post("/grants/<grant_id>/save")
+def save_grant(grant_id):
+    actor = account()
+    record = g.db.get(Opportunity, grant_id) if len(grant_id) <= 64 else None
+    if not record:
+        abort(404, "This opportunity is unavailable.")
+    g.db.execute(
+        insert(SavedGrant)
+        .values(account_id=actor.id, grant_id=record.id)
+        .on_conflict_do_nothing(index_elements=[SavedGrant.account_id, SavedGrant.grant_id])
+    )
+    return {"grantId": record.id, "saved": True}
+
+
+@routes.delete("/grants/<grant_id>/save")
+def unsave_grant(grant_id):
+    actor = account()
+    record = g.db.get(Opportunity, grant_id) if len(grant_id) <= 64 else None
+    if not record:
+        abort(404, "This opportunity is unavailable.")
+    existing = g.db.get(SavedGrant, (actor.id, record.id))
+    if existing:
+        g.db.delete(existing)
+    return {"grantId": record.id, "saved": False}
+
+
+@routes.post("/grants/<grant_id>/visit")
+def visit_grant(grant_id):
+    actor = account()
+    record = g.db.get(Opportunity, grant_id) if len(grant_id) <= 64 else None
+    if not record:
+        abort(404, "This opportunity is unavailable.")
+    raw = request.get_data(as_text=True).strip()
+    payload = parse(GrantVisitPayload) if raw else GrantVisitPayload()
+    stored_match = g.db.scalar(
+        insert(VisitedGrant)
+        .values(account_id=actor.id, grant_id=record.id, match_pct=payload.matchPct)
+        .on_conflict_do_update(
+            index_elements=[VisitedGrant.account_id, VisitedGrant.grant_id],
+            set_={
+                "visited_at": func.now(),
+                "match_pct": func.greatest(VisitedGrant.match_pct, payload.matchPct),
+            },
+        )
+        .returning(VisitedGrant.match_pct)
+    )
+    return {"grantId": record.id, "visited": True, "matchPct": stored_match}
 
 
 def project_snapshot(project):
@@ -161,6 +248,15 @@ def initialize_project(project, actor, project_role=None):
     write_project_revision(project, actor, "Initial profile")
 
 
+def is_project_profile_complete(project):
+    return bool(
+        project.name.strip()
+        and project.description.strip()
+        and project.region.strip()
+        and project.legal_entity.strip()
+    )
+
+
 def project_view(project, role, project_role=None):
     return {
         "id": project.id,
@@ -170,6 +266,7 @@ def project_view(project, role, project_role=None):
         "legalEntity": project.legal_entity,
         "projectType": project.project_type,
         "projectRole": project_role,
+        "profileComplete": is_project_profile_complete(project),
         "archived": project.archived,
         "version": project.version,
         "role": role,

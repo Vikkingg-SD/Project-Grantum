@@ -239,7 +239,9 @@ try {
       await firstSupport.getByRole('button', { name: 'Not now', exact: true }).click();
       await expect(firstSupport).toHaveCount(0);
       await expect(page.getByRole('button', { name: /^Profile 92% done/ })).toBeVisible();
-      await page.getByRole('button', { name: /^Project:/ }).click();
+      await expect(page.getByRole('button', { name: /^Project:/ })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /^My Works \(/ })).toHaveCount(0);
+      await page.getByRole('button', { name: /^Profile 92% done/ }).click();
       await expect(page).toHaveURL(/project-profile$/);
       await page.getByRole('button', { name: /^Fix Project lead/ }).click();
       const lead = page.getByRole('textbox', {
@@ -296,7 +298,16 @@ try {
       await supportDialog.getByRole('button', { name: 'Remind me in 3 days', exact: true }).click();
       await expect(supportDialog).toHaveCount(0);
       await expect(page.getByRole('button', { name: /^Profile 100% done/ })).toBeVisible();
-      await expect(page.getByRole('button', { name: /^Project:.*100% ready/ })).toBeVisible();
+      await expect(page.getByRole('button', { name: /^Project:/ })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /^My Works \(/ })).toHaveCount(0);
+      await page.getByRole('button', { name: 'Switch project / application', exact: true }).click();
+      await expect(
+        page.getByRole('button', { name: 'Switch project: Saved workspace project', exact: true })
+      ).toBeVisible();
+      await expect(
+        page.getByRole('button', { name: 'Start another attempt', exact: true })
+      ).toHaveCount(0);
+      await page.getByRole('button', { name: 'Switch project / application', exact: true }).click();
       await expect(
         page.getByText('Beta is conducted, release coming soon', { exact: true })
       ).toBeVisible();
@@ -550,10 +561,10 @@ try {
       await page.goto(`${origin}/discover`);
       await expect(
         page
-          .getByRole('button', { name: '94% catalog score. Open profile comparison', exact: true })
+          .getByRole('button', { name: '94% match. Open profile comparison', exact: true })
           .first()
       ).toBeVisible();
-      await expect(page.getByText(/^\d+% match$/)).toHaveCount(0);
+      await expect(page.getByText(/^\d+% catalog score$/)).toHaveCount(0);
       await page.getByRole('button', { name: 'View details', exact: true }).first().click();
       await expect(
         page.getByText(

@@ -1,7 +1,9 @@
 import React, { memo } from 'react';
 import { View, StyleSheet } from 'react-native';
+import Star from 'lucide-react-native/icons/star';
 import { AppText } from '../atoms/AppText';
 import { AppButton } from '../atoms/AppButton';
+import { IconButton } from '../atoms/IconButton';
 import { StatusBadge } from '../atoms/StatusBadge';
 import { PressableBadge } from './PressableBadge';
 import { useThemeStore } from '@/store/useThemeStore';
@@ -19,6 +21,8 @@ export interface GrantCardProps {
   onSelect: (grant: Grant) => void;
   onApply: (grant: Grant) => void;
   activeFilters?: GrantFilters;
+  saved?: boolean;
+  onToggleSave?: (grant: Grant) => void;
 }
 
 export const GrantCard = memo(function GrantCard({
@@ -26,6 +30,8 @@ export const GrantCard = memo(function GrantCard({
   onSelect,
   onApply,
   activeFilters,
+  saved = false,
+  onToggleSave,
 }: GrantCardProps) {
   const mode = useThemeStore((state) => state.mode);
   const theme = PALETTE[mode];
@@ -44,12 +50,28 @@ export const GrantCard = memo(function GrantCard({
         >
           {grant.funder}
         </AppText>
-        <PressableBadge
-          label={GRANT_CARD_COPY.matchLabel(grant.matchPct)}
-          variant={matchTier(grant.matchPct)}
-          actionLabel="Open profile comparison"
-          onPress={() => onSelect(grant)}
-        />
+        <View style={styles.headerActions}>
+          {onToggleSave ? (
+            <IconButton
+              label={saved ? `Remove ${grant.title} from saved` : `Save ${grant.title}`}
+              active={saved}
+              onPress={() => onToggleSave(grant)}
+              icon={
+                <Star
+                  size={18}
+                  color={saved ? theme.goldText : theme.textMuted}
+                  fill={saved ? theme.goldText : 'none'}
+                />
+              }
+            />
+          ) : null}
+          <PressableBadge
+            label={GRANT_CARD_COPY.matchLabel(grant.matchPct)}
+            variant={matchTier(grant.matchPct)}
+            actionLabel="Open profile comparison"
+            onPress={() => onSelect(grant)}
+          />
+        </View>
       </View>
       <AppText variant="h3" style={styles.title}>
         {grant.title}
@@ -125,6 +147,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: SPACING.sm,
     marginBottom: SPACING.md,
+  },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.xs,
+    flexShrink: 0,
   },
   title: { textAlign: 'center', marginBottom: SPACING.md, flexShrink: 1 },
   metricsGrid: {

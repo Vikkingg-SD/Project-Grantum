@@ -442,7 +442,7 @@ try {
   await check('a grant index redirects to its own dashboard', async () => {
     await page.goto(`${origin}/grants/2`);
     await page.waitForURL(url('2', 'dashboard'));
-    await visible('Welcome back, Alex.');
+    await visible('Welcome back, Founder Lead.');
   });
   await check('root opens onboarding, which hands off a queried grant', async () => {
     await page.goto(url('2', 'drafting'));
@@ -455,7 +455,7 @@ try {
     await visible('Check your sections before the final review.');
     await page.getByRole('button', { name: 'Explore sample workspace', exact: true }).click();
     await page.waitForURL(url('1', 'dashboard'));
-    await visible('Welcome back, Alex.');
+    await visible('Welcome back, Founder Lead.');
     await expect(page.getByRole('button', { name: 'Go back', exact: true })).toBeDisabled();
     await page.goBack();
     await expect(page).toHaveURL(url('2', 'drafting'));
@@ -466,7 +466,7 @@ try {
   await check('dashboard recovery entry selects an actual queried grant', async () => {
     await page.goto(`${origin}/dashboard`);
     await page.waitForURL(url('1', 'dashboard'));
-    await visible('Welcome back, Alex.');
+    await visible('Welcome back, Founder Lead.');
   });
   await check('mobile navigation also preserves grant identity', async () => {
     await page.setViewportSize({ width: 390, height: 844 });

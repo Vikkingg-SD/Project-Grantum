@@ -2,7 +2,7 @@ import type { User } from '@firebase/auth';
 import { ApiError, apiClientOptions, createApiClient } from '@/api/client';
 import type { GrantDetail } from '@/types/grant';
 
-export type ConnectedGrant = GrantDetail & { category?: string };
+export type ConnectedGrant = GrantDetail & { category?: string; saved?: boolean };
 
 export type Role = 'owner' | 'editor' | 'reviewer' | 'viewer';
 export type WorkStatus = 'drafting' | 'review' | 'ready' | 'submitted' | 'awarded' | 'declined';
@@ -39,6 +39,7 @@ export type Project = ProjectInput & {
   role: Role;
   projectType: string | null;
   projectRole: string | null;
+  profileComplete?: boolean;
 };
 export type ProjectRevision = {
   version: number;
@@ -112,10 +113,18 @@ export type ExportFile = {
   checksum: string;
   version: number;
 };
+export type DashboardStage = 'Discovery' | 'Saved' | 'Draft' | 'Audit' | 'Ready' | 'Awarded';
 export type Dashboard = {
   greetingName: string;
-  pipeline: { label: WorkStatus; count: number }[];
-  activeDraft: { attemptId: string; grantId: string; title: string } | null;
+  pipeline: { label: DashboardStage | string; count: number }[];
+  profileCompletionPct: number;
+  activeDraft: {
+    attemptId: string;
+    grantId: string;
+    title: string;
+    grantTitle?: string;
+    completionPct: number;
+  } | null;
 };
 
 export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -199,16 +208,35 @@ export function connectedApi(user?: User) {
       ),
     attempt: async (id: string) =>
       validate(await request<Attempt>('/api/v1/attempts/' + encodeURIComponent(id)), checkAttempt),
-    grants: (term: string, filters?: { regions?: string[]; categories?: string[] }) => {
+    grants: (
+      term: string,
+      filters?: { regions?: string[]; categories?: string[]; savedOnly?: boolean }
+    ) => {
       const search = new URLSearchParams();
       if (term) search.set('q', term);
       for (const region of filters?.regions ?? []) search.append('region', region);
       for (const category of filters?.categories ?? []) search.append('category', category);
+      if (filters?.savedOnly) search.set('saved', 'true');
       const query = search.toString();
       return request<ConnectedGrant[]>('/api/v1/grants' + (query ? '?' + query : ''), {
-        public: true,
+        public: !user,
       });
     },
+    saveGrant: (id: string) =>
+      request<{ grantId: string; saved: boolean }>(
+        '/api/v1/grants/' + encodeURIComponent(id) + '/save',
+        { method: 'POST' }
+      ),
+    unsaveGrant: (id: string) =>
+      request<{ grantId: string; saved: boolean }>(
+        '/api/v1/grants/' + encodeURIComponent(id) + '/save',
+        { method: 'DELETE' }
+      ),
+    visitGrant: (id: string, matchPct = 0) =>
+      request<{ grantId: string; visited: boolean; matchPct: number }>(
+        '/api/v1/grants/' + encodeURIComponent(id) + '/visit',
+        { method: 'POST', body: { matchPct } }
+      ),
   };
 }
 

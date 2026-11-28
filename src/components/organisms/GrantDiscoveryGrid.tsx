@@ -1,4 +1,4 @@
-import React, { memo } from 'react';
+import React, { memo, useMemo } from 'react';
 import { View, StyleSheet } from 'react-native';
 import { Grant } from '@/types/grant';
 import type { GrantFilters } from '@/utils/filters';
@@ -12,6 +12,8 @@ export interface GrantDiscoveryGridProps {
   onSelect: (grant: Grant) => void;
   onApply: (grant: Grant) => void;
   activeFilters?: GrantFilters;
+  savedGrantIds?: readonly string[];
+  onToggleSave?: (grant: Grant) => void;
 }
 
 export const GrantDiscoveryGrid = memo(function GrantDiscoveryGrid({
@@ -19,8 +21,11 @@ export const GrantDiscoveryGrid = memo(function GrantDiscoveryGrid({
   onSelect,
   onApply,
   activeFilters,
+  savedGrantIds,
+  onToggleSave,
 }: GrantDiscoveryGridProps) {
   const { desktop } = useLayoutMetrics();
+  const savedSet = useMemo(() => new Set(savedGrantIds ?? []), [savedGrantIds]);
   if (!grants.length) {
     return (
       <View style={styles.empty}>
@@ -43,6 +48,8 @@ export const GrantDiscoveryGrid = memo(function GrantDiscoveryGrid({
             onSelect={onSelect}
             onApply={onApply}
             activeFilters={activeFilters}
+            saved={savedSet.has(grant.id)}
+            onToggleSave={onToggleSave}
           />
         </View>
       ))}

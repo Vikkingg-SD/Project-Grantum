@@ -186,3 +186,7 @@ class VersionPayload(Payload):
 
 class ExportPayload(VersionPayload):
     format: Literal["markdown", "notebook", "word", "pdf"]
+
+
+class GrantVisitPayload(Payload):
+    matchPct: int = Field(default=0, ge=0, le=100)

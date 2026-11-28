@@ -112,7 +112,7 @@ try {
           await expect(supportDialog).toHaveCount(0);
         }
         const heading = page.getByRole('heading', {
-          name: route === 'dashboard' && width >= 768 ? 'Welcome back, Alex.' : title,
+          name: route === 'dashboard' && width >= 768 ? 'Welcome back, Founder Lead.' : title,
           exact: true,
         });
         // Dashboard greeting is data-owned.
@@ -164,13 +164,13 @@ try {
             assert.deepEqual(outside, []);
             if (route === 'discovery-studio') {
               await expect(page.getByText(/^Project Profile \d+% Done$/)).toBeVisible();
-              const scoreText = page.getByText('94% catalog score', { exact: true }).first();
+              const scoreText = page.getByText('94% match', { exact: true }).first();
               await expect(scoreText).toBeVisible();
               const scoreColor = await scoreText.evaluate((el) => getComputedStyle(el).color);
               assert.equal(
                 scoreColor,
                 theme === 'dark' ? 'rgb(0, 179, 93)' : 'rgb(0, 107, 54)',
-                `Discovery 94% catalog score must use green verified color, got ${scoreColor}`
+                `Discovery 94% match must use green verified color, got ${scoreColor}`
               );
               const applyButton = await page
                 .getByRole('button', { name: 'Help me apply', exact: true })
@@ -196,24 +196,31 @@ try {
               await expect(
                 page.getByRole('button', { name: 'New application', exact: true })
               ).toHaveCount(0);
-              await expect(page.getByText(/Sample portfolio|Pipeline overview/i)).toHaveCount(0);
+              await expect(
+                page.getByRole('button', { name: 'Continue drafting', exact: true })
+              ).toHaveCount(0);
+              await expect(page.getByRole('button', { name: /^Project:/ })).toHaveCount(0);
+              await expect(page.getByRole('button', { name: /^My Works \(/ })).toHaveCount(0);
+              await expect(
+                page.getByText(/Sample portfolio|Pipeline overview|Pre-screen/i)
+              ).toHaveCount(0);
               const roadmapBox = await page.getByTestId('product-roadmap-track').boundingBox();
               const activeAppBox = await page
-                .getByText('Active application', { exact: true })
+                .getByText('Create your first application', { exact: true })
                 .boundingBox();
               assert.ok(
                 roadmapBox &&
                   activeAppBox &&
                   roadmapBox.y + roadmapBox.height <= activeAppBox.y + 2,
-                `Roadmap must sit above Active application card: ${JSON.stringify({ roadmapBox, activeAppBox })}`
+                `Roadmap must sit above Start application card: ${JSON.stringify({ roadmapBox, activeAppBox })}`
               );
-              const scoreText = page.getByText('94% catalog score', { exact: true }).first();
+              const scoreText = page.getByText('94% match', { exact: true }).first();
               await expect(scoreText).toBeVisible();
               const scoreColor = await scoreText.evaluate((el) => getComputedStyle(el).color);
               assert.equal(
                 scoreColor,
                 theme === 'dark' ? 'rgb(0, 179, 93)' : 'rgb(0, 107, 54)',
-                `Dashboard 94% catalog score must use green verified color, got ${scoreColor}`
+                `Dashboard 94% match must use green verified color, got ${scoreColor}`
               );
               await expect(page.getByTestId('notification-badge')).toHaveText('4');
               await expect(
@@ -267,7 +274,7 @@ try {
   await check(
     'Given motion preferences, when changed live, then button feedback and 5s roadmap pulse respect reduced motion',
     async () => {
-      const button = page.getByRole('button', { name: 'Continue drafting', exact: true });
+      const button = page.getByRole('button', { name: 'Start application', exact: true });
       const pulse = page.getByTestId('roadmap-covered-pulse');
       await expect
         .poll(() => button.evaluate((el) => getComputedStyle(el).transitionDuration))
@@ -341,13 +348,25 @@ try {
     }
   );
   await check(
-    'Given discovery, when filters and empty results change, then recovery remains usable',
+    'Given discovery, when filters, star save and empty results change, then Saved and recovery remain usable',
     async () => {
       await page.getByRole('tab', { name: 'Discovery', exact: true }).click();
+      await page
+        .getByRole('button', { name: 'Save Climate Resilience Infrastructure', exact: true })
+        .click();
       const filter = page.getByRole('button', { name: 'Filter grants', exact: true });
       await expect(filter.locator('svg')).toHaveCount(1);
       await filter.click();
       await expect(filter).toHaveAttribute('aria-expanded', 'true');
+      await page.getByRole('checkbox', { name: 'Saved', exact: true }).click();
+      await expect(page.getByText('1 opportunity', { exact: true })).toBeVisible();
+      await page.getByRole('button', { name: 'Reset', exact: true }).click();
+      await page
+        .getByRole('button', {
+          name: 'Remove Climate Resilience Infrastructure from saved',
+          exact: true,
+        })
+        .click();
       await page
         .getByRole('textbox', { name: 'Search the grant index' })
         .fill('no matching opportunity xyz');

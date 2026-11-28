@@ -27,11 +27,19 @@ import { FeedbackAboutModal } from '@/components/organisms/FeedbackAboutModal';
 import { SupportGrantumModal } from '@/components/organisms/SupportGrantumModal';
 import { useGrants } from '@/api/hooks/useGrants';
 import { useDashboardSummary } from '@/api/hooks/useDashboardSummary';
+import { DEFAULT_REQUIRED_SECTIONS } from '@/config/constants';
+import { ENV } from '@/config/env';
+import { useWorkbenchStore } from '@/store/useWorkbenchStore';
 import { useWorkspaceStore } from '@/store/useWorkspaceStore';
 import { useTheme } from '@/hooks/useTheme';
 import { SPACING } from '@/config/theme';
 import { useLayoutMetrics } from '@/hooks/useLayoutMetrics';
 import { DASHBOARD_COPY } from '@/config/copy';
+import {
+  deriveDashboardPipeline,
+  hasAnyPipelineProgress,
+  resolveActiveDashboardDraft,
+} from '@/utils/dashboardStats';
 import {
   countUnreadNotifications,
   deriveWorkspaceNotifications,
@@ -57,6 +65,16 @@ export default function DashboardScreen() {
   const grants = useGrants();
   const summary = useDashboardSummary();
   const workspace = useWorkspaceStore((state) => state.workspace);
+  const nickname = useWorkspaceStore((state) => state.nickname);
+  const savedGrantIds = useWorkspaceStore((state) => state.savedGrantIds);
+  const visitedGrants = useWorkspaceStore((state) => state.visitedGrants);
+  const userStartedApplicationIds = useWorkspaceStore((state) => state.userStartedApplicationIds);
+  const activeChosenApplicationId = useWorkspaceStore((state) => state.activeChosenApplicationId);
+  const awardedApplicationIds = useWorkspaceStore((state) => state.awardedApplicationIds);
+  const toggleSavedGrant = useWorkspaceStore((state) => state.toggleSavedGrant);
+  const recordGrantVisit = useWorkspaceStore((state) => state.recordGrantVisit);
+  const selectActiveApplication = useWorkspaceStore((state) => state.selectActiveApplication);
+  const workbenchMap = useWorkbenchStore((state) => state.work);
   const { projectId: activeProjectId, application: activeApplication } =
     useWorkAttempt(useActiveGrantId());
   const ensureWorkSlot = useWorkspaceStore((state) => state.ensureWorkSlot);
@@ -130,12 +148,52 @@ export default function DashboardScreen() {
         activeApplication?.projectId === projectId && activeApplication.grantId === grantId
           ? activeApplication
           : ensureWorkSlot(projectId, grantId);
+      selectActiveApplication(attempt.id);
       setSelectedGrant(null);
       navigation.navigateTo('drafting', grantId, attempt.id);
     },
-    [activeApplication, activeProjectId, ensureWorkSlot, navigation]
+    [activeApplication, activeProjectId, ensureWorkSlot, navigation, selectActiveApplication]
+  );
+  const handleSelectGrant = useCallback(
+    (grant: Grant) => {
+      recordGrantVisit(grant.id, grant.matchPct);
+      setSelectedGrant(grant);
+    },
+    [recordGrantVisit]
   );
   const applyGrant = useCallback((grant: Grant) => openDraft(grant.id), [openDraft]);
+  const pipelineStages = useMemo(
+    () =>
+      ENV.DATA_SOURCE === 'api'
+        ? (summary.data?.pipeline ?? [])
+        : deriveDashboardPipeline({
+            workspace,
+            workbenchMap,
+            savedGrantIds,
+            visitedGrants,
+            userStartedApplicationIds,
+            awardedApplicationIds,
+          }),
+    [
+      awardedApplicationIds,
+      savedGrantIds,
+      summary.data?.pipeline,
+      userStartedApplicationIds,
+      visitedGrants,
+      workbenchMap,
+      workspace,
+    ]
+  );
+  const resolvedActiveDraft = useMemo(() => {
+    if (ENV.DATA_SOURCE === 'api') return summary.data?.activeDraft ?? null;
+    return resolveActiveDashboardDraft({
+      workspace,
+      workbenchMap,
+      activeChosenApplicationId,
+      grants: grants.data ?? [],
+      defaultRequiredSections: DEFAULT_REQUIRED_SECTIONS,
+    });
+  }, [activeChosenApplicationId, grants.data, summary.data?.activeDraft, workbenchMap, workspace]);
   const filtered = useMemo(() => {
     const normalized = query.toLowerCase();
     return (grants.data ?? []).filter((grant) =>
@@ -160,8 +218,12 @@ export default function DashboardScreen() {
     );
   }
 
-  const active = summary.data.activeDraft;
-  const greetingText = 'Welcome back, ' + summary.data.greetingName + '.';
+  const active = resolvedActiveDraft;
+  const displayName =
+    (ENV.DATA_SOURCE === 'api' ? summary.data.greetingName : nickname).trim() ||
+    summary.data.greetingName.trim() ||
+    'Grantum member';
+  const greetingText = 'Welcome back, ' + displayName + '.';
 
   const bellLabel = notificationBadgeText
     ? `${DASHBOARD_COPY.notifications} (${notificationBadgeText} unread)`
@@ -213,8 +275,10 @@ export default function DashboardScreen() {
             onStartNew={() => navigation.navigateTo('discovery')}
           />
         )}
-        <PipelineFunnelBar stages={summary.data.pipeline} />
-        <WorkspaceStudioBar />
+        {hasAnyPipelineProgress(pipelineStages) ? (
+          <PipelineFunnelBar stages={pipelineStages} />
+        ) : null}
+        <WorkspaceStudioBar mode="dashboard" />
         <CenteredHeading
           title={DASHBOARD_COPY.recommended}
           variant="h2"
@@ -247,7 +311,13 @@ export default function DashboardScreen() {
             onPress={() => navigation.navigateTo('discovery')}
           />
         </View>
-        <GrantDiscoveryGrid grants={filtered} onSelect={setSelectedGrant} onApply={applyGrant} />
+        <GrantDiscoveryGrid
+          grants={filtered}
+          onSelect={handleSelectGrant}
+          onApply={applyGrant}
+          savedGrantIds={savedGrantIds}
+          onToggleSave={(grant) => toggleSavedGrant(grant.id)}
+        />
         <View testID="dashboard-footer" style={[styles.footer, { borderTopColor: theme.border }]}>
           <AppButton
             size="sm"
@@ -321,6 +391,8 @@ export default function DashboardScreen() {
         <GrantDetailModalSheet
           grant={selectedGrant}
           onApply={applyGrant}
+          saved={Boolean(selectedGrant && savedGrantIds.includes(selectedGrant.id))}
+          onToggleSave={(grant) => toggleSavedGrant(grant.id)}
           onOpenProfile={() => {
             setSelectedGrant(null);
             router.push('/project-profile');

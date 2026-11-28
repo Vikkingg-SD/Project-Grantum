@@ -26,13 +26,21 @@ export const PipelineFunnelBar = memo(function PipelineFunnelBar({
     <View style={styles.card}>
       {stages.map((stage, index) => {
         const terminal = index === stages.length - 1;
-        const valueColor = terminal ? theme.goldText : theme.primaryText;
-        const labelColor = terminal ? theme.goldText : theme.textMuted;
+        const hasProgress = stage.count > 0;
+        const valueColor = !hasProgress
+          ? theme.textMuted
+          : terminal
+            ? theme.goldText
+            : theme.primaryText;
+        const labelColor = terminal && hasProgress ? theme.goldText : theme.textMuted;
 
         return (
           <View key={stage.label} style={[styles.stage, { width: `${100 / columns}%` }]}>
             <View
               style={[styles.tile, { backgroundColor: theme.surface, borderColor: theme.border }]}
+              accessibilityLabel={
+                hasProgress ? `${stage.label}: ${stage.count}` : `${stage.label}: no progress yet`
+              }
             >
               <AppText
                 variant="caption"
@@ -44,7 +52,7 @@ export const PipelineFunnelBar = memo(function PipelineFunnelBar({
                 {stage.label}
               </AppText>
               <AppText variant="metric-lg" style={{ color: valueColor }}>
-                {stage.count}
+                {hasProgress ? stage.count : '—'}
               </AppText>
             </View>
           </View>

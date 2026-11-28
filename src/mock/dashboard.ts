@@ -1,19 +1,15 @@
 import type { DashboardSummary } from '@/types/api';
 
 export const mockDashboardSummary: DashboardSummary = {
-  greetingName: 'Alex',
+  greetingName: '',
   pipeline: [
-    { label: 'Discovery', count: 24 },
-    { label: 'Pre-screen', count: 8 },
-    { label: 'Draft', count: 3 },
-    { label: 'Audit', count: 2 },
-    { label: 'Ready', count: 1 },
-    { label: 'Awarded', count: 1 },
+    { label: 'Discovery', count: 0 },
+    { label: 'Saved', count: 0 },
+    { label: 'Draft', count: 0 },
+    { label: 'Audit', count: 0 },
+    { label: 'Ready', count: 0 },
+    { label: 'Awarded', count: 0 },
   ],
-  profileCompletionPct: 51,
-  activeDraft: {
-    grantId: '1',
-    title: 'Climate Resilience Infrastructure',
-    completionPct: 100,
-  },
+  profileCompletionPct: 0,
+  activeDraft: null,
 };
