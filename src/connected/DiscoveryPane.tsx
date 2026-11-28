@@ -2,12 +2,17 @@ import { useRef, useState } from 'react';
 import { View } from 'react-native';
 import { randomUUID } from 'expo-crypto';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import Star from 'lucide-react-native/icons/star';
 import { AppButton } from '@/components/atoms/AppButton';
 import { AppInput } from '@/components/atoms/AppInput';
 import { AppText } from '@/components/atoms/AppText';
+import { IconButton } from '@/components/atoms/IconButton';
+import { StatusBadge } from '@/components/atoms/StatusBadge';
+import { useTheme } from '@/hooks/useTheme';
+import { matchTier } from '@/utils/scoring';
 import type { GrantDetail } from '@/types/grant';
 import { actionStyles, ActionMessage, Card, QueryMessage, useAction } from './ui';
-import type { Attempt, ConnectedClient, Project } from './api';
+import type { Attempt, ConnectedClient, ConnectedGrant, Project } from './api';
 
 type BaseProps = {
   api: ConnectedClient;
@@ -21,10 +26,14 @@ export function DiscoveryPane({
   openAttempt,
   openProjects,
 }: BaseProps & { openProjects: () => void }) {
+  const theme = useTheme();
+  const queryClient = useQueryClient();
+  const saveAction = useAction();
   const [term, setTerm] = useState('');
   const [submittedTerm, setSubmittedTerm] = useState('');
   const [selectedRegions, setSelectedRegions] = useState<string[]>([]);
   const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
+  const [savedOnly, setSavedOnly] = useState(false);
   const [opportunity, setOpportunity] = useState('');
   const catalogOptions = useQuery({
     queryKey: [...scope, 'catalog', 'facets'],
@@ -32,9 +41,13 @@ export function DiscoveryPane({
     staleTime: 60_000,
   });
   const grants = useQuery({
-    queryKey: [...scope, 'catalog', submittedTerm, selectedRegions, selectedCategories],
+    queryKey: [...scope, 'catalog', submittedTerm, selectedRegions, selectedCategories, savedOnly],
     queryFn: () =>
-      api.grants(submittedTerm, { regions: selectedRegions, categories: selectedCategories }),
+      api.grants(submittedTerm, {
+        regions: selectedRegions,
+        categories: selectedCategories,
+        savedOnly,
+      }),
   });
   const projects = useQuery({
     queryKey: [...scope, 'projects'],
@@ -48,10 +61,30 @@ export function DiscoveryPane({
     new Set(optionSource.map((grant) => grant.category ?? '').filter(Boolean))
   ).sort();
   const hasFilters = Boolean(
-    submittedTerm || term.trim() || selectedRegions.length || selectedCategories.length
+    submittedTerm || term.trim() || selectedRegions.length || selectedCategories.length || savedOnly
   );
   const toggleValue = (values: string[], target: string) =>
     values.includes(target) ? values.filter((item) => item !== target) : [...values, target];
+
+  async function toggleSaved(grant: ConnectedGrant) {
+    if (grant.saved) await api.unsaveGrant(grant.id);
+    else await api.saveGrant(grant.id);
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: [...scope, 'catalog'] }),
+      queryClient.invalidateQueries({ queryKey: [...scope, 'dashboard'] }),
+    ]);
+  }
+
+  function inspectOpportunity(grant: ConnectedGrant) {
+    const opening = opportunity !== grant.id;
+    setOpportunity(opening ? grant.id : '');
+    if (opening) {
+      void api
+        .visitGrant(grant.id, grant.matchPct)
+        .then(() => queryClient.invalidateQueries({ queryKey: [...scope, 'dashboard'] }))
+        .catch(() => undefined);
+    }
+  }
 
   return (
     <View style={actionStyles.block}>
@@ -66,6 +99,13 @@ export function DiscoveryPane({
         />
         <View style={actionStyles.row}>
           <AppButton label="Search catalog" onPress={() => setSubmittedTerm(term.trim())} />
+          <AppButton
+            label="Saved"
+            size="sm"
+            variant="outline"
+            selected={savedOnly}
+            onPress={() => setSavedOnly((prev) => !prev)}
+          />
           {hasFilters && (
             <AppButton
               label="Clear filters"
@@ -74,6 +114,7 @@ export function DiscoveryPane({
                 setSubmittedTerm('');
                 setSelectedRegions([]);
                 setSelectedCategories([]);
+                setSavedOnly(false);
               }}
             />
           )}
@@ -114,10 +155,32 @@ export function DiscoveryPane({
         error={grants.error}
         retry={() => void grants.refetch()}
       />
+      <ActionMessage action={saveAction} />
       {grants.data?.length === 0 && <AppText>No opportunities match this search.</AppText>}
       {grants.data?.map((grant) => (
         <Card key={grant.id}>
-          <AppText variant="h3">{grant.title}</AppText>
+          <View style={actionStyles.row}>
+            <AppText variant="h3" style={{ flex: 1, minWidth: 0 }}>
+              {grant.title}
+            </AppText>
+            <IconButton
+              label={grant.saved ? `Remove ${grant.title} from saved` : `Save ${grant.title}`}
+              active={Boolean(grant.saved)}
+              disabled={saveAction.busy}
+              onPress={() => void saveAction.run(() => toggleSaved(grant))}
+              icon={
+                <Star
+                  size={18}
+                  color={grant.saved ? theme.goldText : theme.textMuted}
+                  fill={grant.saved ? theme.goldText : 'none'}
+                />
+              }
+            />
+            <StatusBadge
+              label={grant.matchPct > 0 ? `${grant.matchPct}% match` : 'Match pending'}
+              variant={grant.matchPct > 0 ? matchTier(grant.matchPct) : 'neutral'}
+            />
+          </View>
           <AppText color="muted">
             {grant.funder} · {grant.region} · {grant.deadline}
           </AppText>
@@ -127,7 +190,7 @@ export function DiscoveryPane({
               opportunity === grant.id ? 'Hide opportunity details' : 'View opportunity details'
             }
             expanded={opportunity === grant.id}
-            onPress={() => setOpportunity(opportunity === grant.id ? '' : grant.id)}
+            onPress={() => inspectOpportunity(grant)}
           />
           {opportunity === grant.id && (
             <OpportunityDetails

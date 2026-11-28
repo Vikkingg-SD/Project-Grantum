@@ -1,8 +1,10 @@
 import React, { useMemo } from 'react';
 import { View, StyleSheet, ScrollView } from 'react-native';
+import Star from 'lucide-react-native/icons/star';
 import { Grant } from '@/types/grant';
 import { AppText } from '../atoms/AppText';
 import { AppButton } from '../atoms/AppButton';
+import { IconButton } from '../atoms/IconButton';
 import { StatusBadge } from '../atoms/StatusBadge';
 import { useThemeStore } from '@/store/useThemeStore';
 import { useWorkspaceStore } from '@/store/useWorkspaceStore';
@@ -17,12 +19,16 @@ export interface GrantDetailModalSheetProps {
   grant: Grant | null;
   onApply: (grant: Grant) => void;
   onOpenProfile?: () => void;
+  saved?: boolean;
+  onToggleSave?: (grant: Grant) => void;
 }
 
 export function GrantDetailModalSheet({
   grant,
   onApply,
   onOpenProfile,
+  saved = false,
+  onToggleSave,
 }: GrantDetailModalSheetProps) {
   const mode = useThemeStore((state) => state.mode);
   const theme = PALETTE[mode];
@@ -51,12 +57,27 @@ export function GrantDetailModalSheet({
     >
       <View style={[styles.header, { borderBottomColor: theme.border }]}>
         <View style={styles.titleArea}>
-          <AppText variant="h2">{grant.title}</AppText>
+          <View style={styles.titleRow}>
+            <AppText variant="h2" style={styles.titleText}>
+              {grant.title}
+            </AppText>
+            {onToggleSave ? (
+              <IconButton
+                label={saved ? `Remove ${grant.title} from saved` : `Save ${grant.title}`}
+                active={saved}
+                onPress={() => onToggleSave(grant)}
+                icon={
+                  <Star
+                    size={18}
+                    color={saved ? theme.goldText : theme.textMuted}
+                    fill={saved ? theme.goldText : 'none'}
+                  />
+                }
+              />
+            ) : null}
+          </View>
           <StatusBadge label={grant.funder} variant="neutral" />
-          <StatusBadge
-            label={`${grant.matchPct}% catalog score`}
-            variant={matchTier(grant.matchPct)}
-          />
+          <StatusBadge label={`${grant.matchPct}% match`} variant={matchTier(grant.matchPct)} />
         </View>
       </View>
 
@@ -124,7 +145,7 @@ export function GrantDetailModalSheet({
           style={[styles.reportBox, { backgroundColor: theme.surface, borderColor: theme.border }]}
         >
           <AppText variant="h3">
-            Profile comparison ({matchReport.score}% catalog score · {matchReport.projectName})
+            Profile comparison ({matchReport.score}% match · {matchReport.projectName})
           </AppText>
           <AppText variant="caption" color="muted">
             Profile revision {matchReport.profileRevisionId} · Saved: {matchReport.profileUpdatedAt}{' '}
@@ -206,6 +227,16 @@ const styles = StyleSheet.create({
   titleArea: {
     flex: 1,
     gap: SPACING.sm,
+  },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: SPACING.sm,
+  },
+  titleText: {
+    flex: 1,
+    minWidth: 0,
   },
   body: {
     flexGrow: 0,

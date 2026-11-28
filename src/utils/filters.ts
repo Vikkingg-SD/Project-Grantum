@@ -8,6 +8,8 @@ export interface GrantFilters {
   stages?: string[];
   participations?: string[];
   teamSizes?: string[];
+  savedOnly?: boolean;
+  savedGrantIds?: readonly string[];
 }
 
 export interface GrantFacetTag {
@@ -79,8 +81,12 @@ export function filterGrants(grants: Grant[], filters: GrantFilters): Grant[] {
   const stages = filters.stages ?? [];
   const participations = filters.participations ?? [];
   const teamSizes = filters.teamSizes ?? [];
+  const savedSet = filters.savedOnly ? new Set(filters.savedGrantIds ?? []) : null;
 
   return grants.filter((grant) => {
+    if (savedSet && !savedSet.has(grant.id)) {
+      return false;
+    }
     if (q) {
       const haystack = [
         grant.title,

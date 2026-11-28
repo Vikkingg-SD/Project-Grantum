@@ -144,6 +144,7 @@ def upgrade():
 
 
 def downgrade():
+    op.execute("UPDATE bounties SET status = 'pending' WHERE status = 'draft'")
     op.drop_constraint("ck_bounties_status", "bounties", type_="check")
     op.create_check_constraint(
         "bounties_status_check",

@@ -299,7 +299,7 @@ test.describe('app recovery:', () => {
       ['Test screen recovery', 'SCREEN', 1, 'Dev Gallery'],
       ['Test repeated failure', 'SCREEN', 2, 'Dev Gallery'],
       ['Test root recovery', 'ROOT', 1, 'Explore funding opportunities.'],
-      ['Test tab recovery', 'TAB', 1, 'Welcome back, Alex.'],
+      ['Test tab recovery', 'TAB', 1, 'Welcome back, Founder Lead.'],
     ] as const) {
       test(`${mode} ${target} ${repeats} real throw and retry`, async ({ page }) => {
         test.setTimeout(runtime.testMs);
@@ -331,7 +331,7 @@ test.describe('app recovery:', () => {
         }) => {
           await page.setViewportSize({ width, height: 900 });
           const dashboardHeading =
-            width < BREAKPOINTS.md ? 'Your workspace' : 'Welcome back, Alex.';
+            width < BREAKPOINTS.md ? 'Your workspace' : 'Welcome back, Founder Lead.';
           await setTheme(page, mode);
           const diagnostics = observe(page);
           await page.addInitScript((heading) => {

@@ -72,7 +72,7 @@ const GALLERY_GRANTS: Grant[] = [
 
 const GALLERY_FUNNEL = [
   { label: 'Discovery', count: 24 },
-  { label: 'Pre-screen', count: 8 },
+  { label: 'Saved', count: 8 },
   { label: 'Draft', count: 3 },
   { label: 'Audit', count: 2 },
   { label: 'Ready', count: 1 },

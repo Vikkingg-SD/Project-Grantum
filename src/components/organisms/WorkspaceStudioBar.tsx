@@ -22,9 +22,14 @@ import {
   computeProfileReadiness,
   getProfileSyncLag,
 } from '@/utils/workspace';
+import { getCompleteProjectProfiles } from '@/utils/dashboardStats';
 import { normalizePathname } from '@/utils/navigationHistory';
 
-export function WorkspaceStudioBar() {
+export interface WorkspaceStudioBarProps {
+  mode?: 'full' | 'dashboard';
+}
+
+export function WorkspaceStudioBar({ mode = 'full' }: WorkspaceStudioBarProps) {
   const theme = useTheme();
   const router = useRouter();
   const pathname = normalizePathname(usePathname());
@@ -60,6 +65,11 @@ export function WorkspaceStudioBar() {
     () => workspace.projects.filter((project) => !project.archivedAt),
     [workspace.projects]
   );
+  const completeProjects = useMemo(
+    () => getCompleteProjectProfiles(workspace, profileAudits),
+    [workspace, profileAudits]
+  );
+  const visibleSwitcherProjects = mode === 'dashboard' ? completeProjects : activeProjects;
   const activeProject =
     activeProjects.find((p) => p.id === activeProjectId) ??
     workspace.projects.find((p) => p.id === activeProjectId) ??
@@ -158,22 +168,26 @@ export function WorkspaceStudioBar() {
   return (
     <View style={[styles.bar, { backgroundColor: theme.surface, borderColor: theme.border }]}>
       <View style={styles.topRow}>
-        <AppButton
-          size="sm"
-          variant="outline"
-          label={`Project: ${activeProject?.name ?? 'Default'} (${readiness?.score ?? 0}% ready)`}
-          onPress={() => {
-            if (pathname !== '/project-profile') router.push('/project-profile');
-          }}
-        />
-        <AppButton
-          size="sm"
-          variant="outline"
-          label={`My Works (${workspace.applications.length}${outOfSyncCount ? ` · ${outOfSyncCount} sync` : ''})`}
-          onPress={() => {
-            if (pathname !== '/my-works') router.push('/my-works');
-          }}
-        />
+        {mode === 'full' ? (
+          <>
+            <AppButton
+              size="sm"
+              variant="outline"
+              label={`Project: ${activeProject?.name ?? 'Default'} (${readiness?.score ?? 0}% ready)`}
+              onPress={() => {
+                if (pathname !== '/project-profile') router.push('/project-profile');
+              }}
+            />
+            <AppButton
+              size="sm"
+              variant="outline"
+              label={`My Works (${workspace.applications.length}${outOfSyncCount ? ` · ${outOfSyncCount} sync` : ''})`}
+              onPress={() => {
+                if (pathname !== '/my-works') router.push('/my-works');
+              }}
+            />
+          </>
+        ) : null}
         <AppButton
           size="sm"
           variant="outline"
@@ -193,79 +207,100 @@ export function WorkspaceStudioBar() {
           testID="workspace-context-switcher-panel"
           style={[styles.switcherPanel, { borderTopColor: theme.border }]}
         >
-          <AppText variant="label">Project profiles</AppText>
-          <View style={styles.chipsRow}>
-            {activeProjects.map((proj) => (
-              <AppButton
-                key={proj.id}
-                size="sm"
-                variant="outline"
-                selected={proj.id === activeProjectId}
-                label={proj.name}
-                accessibilityLabel={`Switch project: ${proj.name}`}
-                onPress={() => {
-                  if (proj.id !== activeProjectId) {
-                    const contextGrantId =
-                      activeGrantId || (pathname === '/form-templates' ? selectedGrantId : '');
-                    const existing = workspace.applications.find(
-                      (app) => app.projectId === proj.id && app.grantId === contextGrantId
-                    );
-                    const nextRole = projectRoles[proj.id] ?? 'owner';
-                    const next =
-                      existing ??
-                      (contextGrantId && canRolePerform(nextRole, 'edit')
-                        ? ensureWorkSlot(proj.id, contextGrantId)
-                        : undefined);
-                    setActiveProject(proj.id);
-                    if (pathname === '/form-templates') {
-                      if (next || attemptId !== undefined) {
-                        router.push({
-                          pathname: '/form-templates',
-                          params: next ? { attemptId: next.id } : {},
-                        });
-                      }
-                    } else if (activeView && contextGrantId && (next || attemptId !== undefined)) {
-                      router.push({
-                        pathname: '/grants/[grantID]/' + VIEW_PATHS[activeView],
-                        params: { grantID: contextGrantId, attemptId: next?.id },
-                      } as Href);
-                    }
-                  }
-                  setSwitcherOpen(false);
-                }}
-              />
-            ))}
-          </View>
-
           <AppText variant="label">
-            Applications for {activeProject?.name ?? 'active project'}
+            {mode === 'dashboard' ? 'Complete project profiles' : 'Project profiles'}
           </AppText>
-          <View style={styles.chipsRow}>
-            {canStartAnother && (
-              <AppButton
-                size="sm"
-                variant="outline"
-                label="Start another attempt"
-                onPress={() => {
-                  const next = createWorkAttempt(activeProjectId, selectedGrantId);
-                  handleSelectGrant(next.grantId, next.id);
-                }}
-              />
-            )}
-            {projectApplicationOptions.map((option) => (
-              <AppButton
-                key={option.attemptId ?? option.grantId}
-                size="sm"
-                variant="outline"
-                selected={
-                  option.grantId === selectedGrantId && option.attemptId === application?.id
-                }
-                label={`${option.title} (${option.statusLabel})`}
-                accessibilityLabel={`Switch application: ${option.title} (${option.statusLabel})`}
-                onPress={() => handleSelectGrant(option.grantId, option.attemptId)}
-              />
-            ))}
-          </View>
+          {visibleSwitcherProjects.length === 0 ? (
+            <AppText variant="caption" color="muted">
+              No complete project profiles yet. Complete all required fields in Project Profile to
+              switch here.
+            </AppText>
+          ) : (
+            <View style={styles.chipsRow}>
+              {visibleSwitcherProjects.map((proj) => (
+                <AppButton
+                  key={proj.id}
+                  size="sm"
+                  variant="outline"
+                  selected={proj.id === activeProjectId}
+                  label={proj.name}
+                  accessibilityLabel={`Switch project: ${proj.name}`}
+                  onPress={() => {
+                    if (proj.id !== activeProjectId) {
+                      if (mode === 'dashboard') {
+                        setActiveProject(proj.id);
+                      } else {
+                        const contextGrantId =
+                          activeGrantId || (pathname === '/form-templates' ? selectedGrantId : '');
+                        const existing = workspace.applications.find(
+                          (app) => app.projectId === proj.id && app.grantId === contextGrantId
+                        );
+                        const nextRole = projectRoles[proj.id] ?? 'owner';
+                        const next =
+                          existing ??
+                          (contextGrantId && canRolePerform(nextRole, 'edit')
+                            ? ensureWorkSlot(proj.id, contextGrantId)
+                            : undefined);
+                        setActiveProject(proj.id);
+                        if (pathname === '/form-templates') {
+                          if (next || attemptId !== undefined) {
+                            router.push({
+                              pathname: '/form-templates',
+                              params: next ? { attemptId: next.id } : {},
+                            });
+                          }
+                        } else if (
+                          activeView &&
+                          contextGrantId &&
+                          (next || attemptId !== undefined)
+                        ) {
+                          router.push({
+                            pathname: '/grants/[grantID]/' + VIEW_PATHS[activeView],
+                            params: { grantID: contextGrantId, attemptId: next?.id },
+                          } as Href);
+                        }
+                      }
+                    }
+                    setSwitcherOpen(false);
+                  }}
+                />
+              ))}
+            </View>
+          )}
+
+          {mode === 'full' ? (
+            <>
+              <AppText variant="label">
+                Applications for {activeProject?.name ?? 'active project'}
+              </AppText>
+              <View style={styles.chipsRow}>
+                {canStartAnother && (
+                  <AppButton
+                    size="sm"
+                    variant="outline"
+                    label="Start another attempt"
+                    onPress={() => {
+                      const next = createWorkAttempt(activeProjectId, selectedGrantId);
+                      handleSelectGrant(next.grantId, next.id);
+                    }}
+                  />
+                )}
+                {projectApplicationOptions.map((option) => (
+                  <AppButton
+                    key={option.attemptId ?? option.grantId}
+                    size="sm"
+                    variant="outline"
+                    selected={
+                      option.grantId === selectedGrantId && option.attemptId === application?.id
+                    }
+                    label={`${option.title} (${option.statusLabel})`}
+                    accessibilityLabel={`Switch application: ${option.title} (${option.statusLabel})`}
+                    onPress={() => handleSelectGrant(option.grantId, option.attemptId)}
+                  />
+                ))}
+              </View>
+            </>
+          ) : null}
         </View>
       )}
     </View>

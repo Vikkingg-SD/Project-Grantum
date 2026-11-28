@@ -12,12 +12,17 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppButton } from '@/components/atoms/AppButton';
 import { AppText } from '@/components/atoms/AppText';
+import { StatusBadge } from '@/components/atoms/StatusBadge';
+import { HeroContinueCard } from '@/components/molecules/HeroContinueCard';
+import { PipelineFunnelBar } from '@/components/organisms/PipelineFunnelBar';
 import { useThemeStore } from '@/store/useThemeStore';
+import { hasAnyPipelineProgress } from '@/utils/dashboardStats';
 import {
   connectedApi,
   uuidPattern,
   type Dashboard,
   type OnboardingInput,
+  type Project,
   type Session,
 } from './api';
 import { grantumAuth } from './firebaseSession';
@@ -375,33 +380,74 @@ function DashboardPane({
   openDiscovery: () => void;
   openAttempt: (id: string, grantId: string) => void;
 }) {
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const query = useQuery({
     queryKey: [...scope, 'dashboard'],
     queryFn: () => api.get<Dashboard>('/dashboard/summary'),
   });
-  const next = query.data?.activeDraft;
+  const projectsQuery = useQuery({
+    queryKey: [...scope, 'projects'],
+    queryFn: () => api.get<Project[]>('/projects'),
+  });
+  const completeProjects = (projectsQuery.data ?? []).filter(
+    (project) => !project.archived && Boolean(project.profileComplete)
+  );
+  const next = query.data?.activeDraft ?? null;
+  const greetingName = query.data?.greetingName?.trim() || 'Grantum member';
   return (
     <Card>
-      <AppText variant="h2">
-        {query.data ? 'Welcome, ' + query.data.greetingName : 'Dashboard'}
-      </AppText>
+      <AppText variant="h2">{query.data ? `Welcome back, ${greetingName}.` : 'Dashboard'}</AppText>
       <QueryMessage
         pending={query.isPending}
         error={query.error}
         retry={() => void query.refetch()}
       />
-      {query.data?.pipeline.map((stage) => (
-        <AppText key={stage.label}>
-          {stage.label} · {stage.count}
-        </AppText>
-      ))}
-      <AppButton label="Browse opportunities" variant="primary" onPress={openDiscovery} />
-      {next && (
-        <AppButton
-          label={'Resume ' + next.title}
-          onPress={() => openAttempt(next.attemptId, next.grantId)}
+      {next ? (
+        <HeroContinueCard
+          projectTitle={next.grantTitle || next.title}
+          completionPct={next.completionPct}
+          onResume={() => openAttempt(next.attemptId, next.grantId)}
         />
-      )}
+      ) : null}
+      {query.data && hasAnyPipelineProgress(query.data.pipeline) ? (
+        <PipelineFunnelBar stages={query.data.pipeline} />
+      ) : null}
+      <View style={actionStyles.row}>
+        <AppButton
+          size="sm"
+          variant="outline"
+          label="Switch project / application"
+          expanded={switcherOpen}
+          onPress={() => setSwitcherOpen((open) => !open)}
+        />
+        <StatusBadge label="In Drafting" variant="brand" />
+      </View>
+      {switcherOpen ? (
+        <View style={actionStyles.block}>
+          <AppText variant="label">Complete project profiles</AppText>
+          {completeProjects.length === 0 ? (
+            <AppText color="muted">No complete project profiles yet.</AppText>
+          ) : (
+            <View style={actionStyles.row}>
+              {completeProjects.map((project) => (
+                <AppButton
+                  key={project.id}
+                  size="sm"
+                  variant="outline"
+                  selected={(selectedProjectId ?? completeProjects[0]?.id) === project.id}
+                  label={project.name}
+                  onPress={() => {
+                    setSelectedProjectId(project.id);
+                    setSwitcherOpen(false);
+                  }}
+                />
+              ))}
+            </View>
+          )}
+        </View>
+      ) : null}
+      <AppButton label="Browse opportunities" variant="primary" onPress={openDiscovery} />
     </Card>
   );
 }

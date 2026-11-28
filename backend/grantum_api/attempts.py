@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 
 from flask import Blueprint, abort, g
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 
 from .analytics import record
@@ -14,8 +14,11 @@ from .models import (
     Membership,
     Notice,
     Opportunity,
+    Project,
     ProjectRevision,
     Revision,
+    SavedGrant,
+    VisitedGrant,
     new_id,
 )
 from .requests import account, attempt_access, parse, project_access, require_version, staff
@@ -77,6 +80,14 @@ def write_revision(attempt, actor):
             version=attempt.version,
             actor_id=actor.id,
             snapshot=draft_snapshot(attempt),
+        )
+    )
+
+
+def invalidate_verified_tasks(attempt_id):
+    g.db.execute(
+        delete(AttemptTask).where(
+            AttemptTask.attempt_id == attempt_id, AttemptTask.status == "verified"
         )
     )
 
@@ -174,6 +185,7 @@ def save_attempt(attempt_id):
             setattr(attempt, key, value)
         attempt.version += 1
         write_revision(attempt, actor)
+        invalidate_verified_tasks(attempt.id)
     return attempt_view(attempt, grant, role)
 
 
@@ -216,6 +228,7 @@ def restore_revision(attempt_id, version):
         attempt.profile_version = entry.snapshot["profileVersion"]
     attempt.version += 1
     write_revision(attempt, actor)
+    invalidate_verified_tasks(attempt.id)
     return attempt_view(attempt, g.db.get(Opportunity, attempt.grant_id), role)
 
 
@@ -258,7 +271,7 @@ def run_audit(attempt_id):
     }
     missing = [name for name in grant.requirements if name.casefold() not in authored]
     score = (
-        100
+        0
         if not grant.requirements
         else round(100 * (len(grant.requirements) - len(missing)) / len(grant.requirements))
     )
@@ -276,7 +289,7 @@ def task_auto_completion(attempt, grant):
     sections_pct = (
         round(100 * sum(n.casefold() in completed for n in required) / len(required))
         if required
-        else 100
+        else 0
     )
     audit = g.db.scalar(
         select(Audit).where(Audit.attempt_id == attempt.id, Audit.version == attempt.version)
@@ -415,28 +428,86 @@ def update_status(attempt_id):
 @routes.get("/dashboard/summary")
 def dashboard():
     actor = account()
-    query = (
+    discovery_count = g.db.scalar(
+        select(func.count(VisitedGrant.grant_id)).where(
+            VisitedGrant.account_id == actor.id, VisitedGrant.match_pct > 75
+        )
+    )
+    saved_count = g.db.scalar(
+        select(func.count(SavedGrant.grant_id)).where(SavedGrant.account_id == actor.id)
+    )
+    draft_count = g.db.scalar(
+        select(func.count(Attempt.id))
+        .join(Membership, Membership.project_id == Attempt.project_id)
+        .where(Membership.account_id == actor.id)
+    )
+    audit_count = g.db.scalar(
+        select(func.count(func.distinct(Attempt.id)))
+        .join(Membership, Membership.project_id == Attempt.project_id)
+        .join(
+            Audit,
+            (Audit.attempt_id == Attempt.id) & (Audit.version == Attempt.version),
+        )
+        .where(Membership.account_id == actor.id, Audit.score >= 85)
+    )
+    ready_count = g.db.scalar(
+        select(func.count(Attempt.id))
+        .join(Membership, Membership.project_id == Attempt.project_id)
+        .where(
+            Membership.account_id == actor.id,
+            Attempt.status.in_(("ready", "submitted", "awarded", "declined")),
+        )
+    )
+    awarded_count = g.db.scalar(
+        select(func.count(Attempt.id))
+        .join(Membership, Membership.project_id == Attempt.project_id)
+        .where(Membership.account_id == actor.id, Attempt.status == "awarded")
+    )
+
+    active_row = g.db.execute(
         select(Attempt, Opportunity, Membership.role)
         .join(Opportunity, Opportunity.id == Attempt.grant_id)
         .join(Membership, Membership.project_id == Attempt.project_id)
-        .where(Membership.account_id == actor.id)
-        .order_by(Attempt.updated_at.desc())
-        .limit(100)
+        .where(Membership.account_id == actor.id, Attempt.status.in_(WORKING))
+        .order_by(Attempt.updated_at.desc(), Attempt.id)
+        .limit(1)
+    ).one_or_none()
+    active = attempt_view(*active_row) if active_row else None
+
+    active_projects = g.db.scalars(
+        select(Project)
+        .join(Membership, Membership.project_id == Project.id)
+        .where(Membership.account_id == actor.id, Project.archived.is_(False))
+    ).all()
+    profile_completion_pct = max(
+        (
+            25
+            * sum(
+                bool(val.strip())
+                for val in (proj.name, proj.description, proj.region, proj.legal_entity)
+            )
+            for proj in active_projects
+        ),
+        default=0,
     )
-    items = [attempt_view(attempt, grant, role) for attempt, grant, role in g.db.execute(query)]
-    counts = {}
-    for item in items:
-        counts[item["status"]] = counts.get(item["status"], 0) + 1
-    active = next((item for item in items if item["status"] in WORKING), None)
+
     return {
         "greetingName": actor.display_name,
-        "pipeline": [{"label": status, "count": count} for status, count in counts.items()],
-        "profileCompletionPct": 100 if actor.onboarded else 0,
+        "pipeline": [
+            {"label": "Discovery", "count": int(discovery_count or 0)},
+            {"label": "Saved", "count": int(saved_count or 0)},
+            {"label": "Draft", "count": int(draft_count or 0)},
+            {"label": "Audit", "count": int(audit_count or 0)},
+            {"label": "Ready", "count": int(ready_count or 0)},
+            {"label": "Awarded", "count": int(awarded_count or 0)},
+        ],
+        "profileCompletionPct": profile_completion_pct,
         "activeDraft": (
             {
                 "grantId": active["grantId"],
                 "attemptId": active["id"],
                 "title": active["title"],
+                "grantTitle": active["grantTitle"],
                 "completionPct": active["completionPct"],
             }
             if active

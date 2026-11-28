@@ -181,7 +181,10 @@ export function CompleteOnboarding({
   saved: (member: Session) => void;
   logout: () => Promise<void>;
 }) {
-  const [nickname, setNickname] = useState(draft?.input.displayName ?? '');
+  const [nickname, setNickname] = useState(
+    draft?.input.displayName ??
+      (member.displayName && member.displayName !== 'Grantum member' ? member.displayName : '')
+  );
   const [project, setProject] = useState(draft?.input.project ?? emptyProject);
   const action = useAction();
   const projectStep = member.profileCompleted || Boolean(draft);

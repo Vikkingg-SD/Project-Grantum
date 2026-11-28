@@ -225,7 +225,9 @@ async function googleOnboarding(browser) {
   await fillProject(page, 'Research project', 'R&D', 'Co-Founder');
   await capture(page, 'onboarding-google-project-320-dark.png');
   await button(page, 'Save project profile').click();
-  await expect(page.getByRole('heading', { name: 'Welcome, Connected researcher' })).toBeVisible();
+  await expect(
+    page.getByRole('heading', { name: 'Welcome back, Connected researcher.' })
+  ).toBeVisible();
   await choose(page, 'Project Profile');
   await button(page, 'Research project').click();
   await expect(page.getByText(/Project type · R&D/)).toBeVisible();
@@ -315,9 +317,11 @@ try {
   await expect(page.getByText('Enter a valid email address.', { exact: true })).toBeVisible();
   await page.getByLabel('Email address', { exact: true }).fill(email);
   await button(page, 'Create account').click();
-  await expect(page.getByRole('heading', { name: 'Welcome, Grant applicant' })).toBeVisible({
+  await expect(page.getByRole('heading', { name: 'Welcome back, Grant applicant.' })).toBeVisible({
     timeout: 30000,
   });
+  await expect(button(page, 'Continue drafting')).toHaveCount(0);
+  await expect(page.getByText('Saved', { exact: true })).toHaveCount(0);
   const account = await emailIdentity(email, password, 'signInWithPassword');
   const starter = await requestApi('/projects', account.token);
   assert.equal(starter.length, 1);
@@ -342,6 +346,13 @@ try {
   checks.push('Project profile revision history and historical restore');
 
   await choose(page, 'Discovery');
+  await button(page, 'Save Community Water Access').click();
+  await button(page, 'Saved').click();
+  await expect(page.getByRole('heading', { name: 'Community Water Access' }).last()).toBeVisible();
+  await expect(
+    page.getByRole('heading', { name: 'Climate Resilience Infrastructure' })
+  ).toHaveCount(0);
+  await button(page, 'Clear filters').click();
   await button(page, 'Central Asia').click();
   await expect(page.getByRole('heading', { name: 'Community Water Access' }).last()).toBeVisible();
   await expect(
@@ -524,7 +535,9 @@ try {
   await button(page, 'Sign out').click();
   await expect(button(page, 'Get started')).toBeVisible();
   await signIn(page, account);
-  await expect(page.getByRole('heading', { name: 'Welcome, Connected applicant' })).toBeVisible();
+  await expect(
+    page.getByRole('heading', { name: 'Welcome back, Connected applicant.' })
+  ).toBeVisible();
   assert.equal(await page.getByLabel('Mission', { exact: true }).count(), 0);
   assert.deepEqual(diagnostics, []);
   process.stdout.write(JSON.stringify({ status: 'PASS', checks, diagnostics }, null, 2) + '\n');

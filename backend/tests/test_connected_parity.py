@@ -341,3 +341,165 @@ def test_given_grants_catalog_when_filtering_by_region_and_category_then_exact_m
         assert caps["profileRevisions"] is True
         assert caps["workplanTasks"] is True
         assert caps["bountyDrafts"] is True
+        assert caps["savedGrants"] is True
+        assert caps["visitedGrants"] is True
+
+
+def test_given_fresh_account_when_saving_visiting_and_progressing_then_dashboard_summary_tracks_real_state(
+    app, identities
+):
+    first, reviewer = identities
+    initial_account = onboarding(app, first)
+    onboarding(app, reviewer)
+
+    empty_summary = api(app, "GET", "/dashboard/summary", first)
+    assert empty_summary.status_code == 200
+    assert empty_summary.json["activeDraft"] is None
+    assert empty_summary.json["greetingName"] == initial_account["displayName"]
+    assert empty_summary.json["profileCompletionPct"] == 0
+    assert empty_summary.json["pipeline"] == [
+        {"label": "Discovery", "count": 0},
+        {"label": "Saved", "count": 0},
+        {"label": "Draft", "count": 0},
+        {"label": "Audit", "count": 0},
+        {"label": "Ready", "count": 0},
+        {"label": "Awarded", "count": 0},
+    ]
+
+    renamed = api(app, "PATCH", "/auth/me", first, {"displayName": "Maya Lin"})
+    assert renamed.status_code == 200
+    assert api(app, "GET", "/dashboard/summary", first).json["greetingName"] == "Maya Lin"
+
+    assert api(app, "GET", "/grants?saved=true").status_code == 401
+    assert api(app, "POST", "/grants/1/visit", first, {"matchPct": 60}).status_code == 200
+    counts = {
+        row["label"]: row["count"]
+        for row in api(app, "GET", "/dashboard/summary", first).json["pipeline"]
+    }
+    assert counts["Discovery"] == 0
+
+    assert api(app, "POST", "/grants/1/visit", first, {"matchPct": 85}).status_code == 200
+    assert api(app, "POST", "/grants/1/visit", first, {"matchPct": 90}).status_code == 200
+    counts = {
+        row["label"]: row["count"]
+        for row in api(app, "GET", "/dashboard/summary", first).json["pipeline"]
+    }
+    assert counts["Discovery"] == 1
+
+    assert api(app, "POST", "/grants/1/save", first).json == {"grantId": "1", "saved": True}
+    assert any(
+        row["id"] == "1" and row["saved"] is True for row in api(app, "GET", "/grants", first).json
+    )
+    assert api(app, "GET", "/grants/1", first).json["saved"] is True
+    assert [row["id"] for row in api(app, "GET", "/grants?saved=true", first).json] == ["1"]
+    assert api(app, "GET", "/grants?saved=true", reviewer).json == []
+    counts = {
+        row["label"]: row["count"]
+        for row in api(app, "GET", "/dashboard/summary", first).json["pipeline"]
+    }
+    assert counts["Saved"] == 1
+
+    assert api(app, "DELETE", "/grants/1/save", first).json == {"grantId": "1", "saved": False}
+    assert api(app, "GET", "/grants?saved=true", first).json == []
+    assert api(app, "GET", "/grants/1", first).json["saved"] is False
+
+    starter = project(app, first, "Starter Water Project")
+    assert starter["profileComplete"] is False
+    assert api(app, "GET", "/dashboard/summary", first).json["profileCompletionPct"] == 25
+
+    completed_project = api(
+        app,
+        "PATCH",
+        f"/projects/{starter['id']}",
+        first,
+        {
+            "version": 1,
+            "name": "Starter Water Project",
+            "description": "Acoustic leak telemetry across urban water mains.",
+            "region": "Global",
+            "legalEntity": "C-Corp",
+            "archived": False,
+            "changeSummary": "Completed project fields",
+        },
+    )
+    assert completed_project.status_code == 200
+    assert completed_project.json["profileComplete"] is True
+    assert api(app, "GET", "/dashboard/summary", first).json["profileCompletionPct"] == 100
+
+    record = attempt(app, first, starter["id"], "Climate Proposal")
+    path = "/attempts/" + record["id"]
+    summary = api(app, "GET", "/dashboard/summary", first).json
+    assert summary["activeDraft"] == {
+        "grantId": "1",
+        "attemptId": record["id"],
+        "title": "Climate Proposal",
+        "grantTitle": "Climate Resilience Infrastructure",
+        "completionPct": 0,
+    }
+    counts = {row["label"]: row["count"] for row in summary["pipeline"]}
+    assert counts["Draft"] == 1 and counts["Audit"] == 0 and counts["Ready"] == 0
+
+    saved_attempt = api(app, "PATCH", path, first, authored(record)).json
+    assert (
+        api(app, "POST", path + "/tasks/sections", first, {"status": "verified"}).status_code == 200
+    )
+    assert (
+        api(app, "POST", path + "/audits", first, {"version": saved_attempt["version"]}).status_code
+        == 201
+    )
+    summary_after_audit = api(app, "GET", "/dashboard/summary", first).json
+    assert summary_after_audit["activeDraft"]["completionPct"] == 100
+    counts = {row["label"]: row["count"] for row in summary_after_audit["pipeline"]}
+    assert counts["Audit"] == 1
+
+    # Editing an attempt invalidates verified tasks
+    resaved = api(
+        app,
+        "PATCH",
+        path,
+        first,
+        {**authored(saved_attempt), "title": "Climate Proposal v2"},
+    ).json
+    tasks_after_edit = api(app, "GET", path + "/tasks", first).json
+    assert next(t for t in tasks_after_edit if t["key"] == "sections")["status"] == "open"
+    assert (
+        api(
+            app, "POST", path + "/status", first, {"version": resaved["version"], "status": "ready"}
+        ).status_code
+        == 200
+    )
+    ready_summary = api(app, "GET", "/dashboard/summary", first).json
+    assert ready_summary["activeDraft"] is None
+    counts = {row["label"]: row["count"] for row in ready_summary["pipeline"]}
+    assert counts["Ready"] == 1 and counts["Awarded"] == 0
+
+    ready_version = api(app, "GET", path, first).json["version"]
+    submitted = api(
+        app,
+        "POST",
+        path + "/status",
+        first,
+        {"version": ready_version, "status": "submitted", "reference": "SUB-001"},
+    ).json
+    update_account(reviewer["localId"], staff=True)
+    reviewer_id = api(app, "GET", "/auth/me", reviewer).json["id"]
+    api(
+        app,
+        "POST",
+        f"/projects/{starter['id']}/members",
+        first,
+        {"accountId": reviewer_id, "role": "reviewer"},
+    )
+    awarded = api(
+        app,
+        "POST",
+        path + "/status",
+        reviewer,
+        {"version": submitted["version"], "status": "awarded", "reference": "AWD-001"},
+    )
+    assert awarded.status_code == 200
+    final_counts = {
+        row["label"]: row["count"]
+        for row in api(app, "GET", "/dashboard/summary", first).json["pipeline"]
+    }
+    assert final_counts["Ready"] == 1 and final_counts["Awarded"] == 1

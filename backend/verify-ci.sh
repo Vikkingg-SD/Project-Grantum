@@ -15,6 +15,8 @@ export FIREBASE_CLI_DISABLE_USAGE=true
 .venv/bin/ruff check .
 .venv/bin/ruff format --check .
 .venv/bin/python -m alembic upgrade head
+.venv/bin/python -m alembic downgrade 0005
+.venv/bin/python -m alembic upgrade head
 PGPASSWORD=fixture-migrator psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 55432 -U grantum_migrator grantum_test \
   -c 'REVOKE INSERT, UPDATE, DELETE ON alembic_version FROM grantum_app'
 node .local/firebase-cli/node_modules/firebase-tools/lib/bin/firebase.js \

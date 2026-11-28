@@ -223,6 +223,34 @@ class Document(Base):
     content: Mapped[bytes] = mapped_column(LargeBinary)
 
 
+class SavedGrant(Base):
+    __tablename__ = "account_saved_grants"
+
+    account_id: Mapped[str] = mapped_column(
+        ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True
+    )
+    grant_id: Mapped[str] = mapped_column(
+        ForeignKey("opportunities.id", ondelete="CASCADE"), primary_key=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class VisitedGrant(Base):
+    __tablename__ = "account_visited_grants"
+    __table_args__ = (
+        CheckConstraint("match_pct BETWEEN 0 AND 100", name="ck_visited_grants_match_pct"),
+    )
+
+    account_id: Mapped[str] = mapped_column(
+        ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True
+    )
+    grant_id: Mapped[str] = mapped_column(
+        ForeignKey("opportunities.id", ondelete="CASCADE"), primary_key=True
+    )
+    match_pct: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    visited_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class AnalyticsEvent(Base):
     __tablename__ = "analytics_events"
     __table_args__ = (CheckConstraint("event IN ('attempt_created', 'application_exported')"),)

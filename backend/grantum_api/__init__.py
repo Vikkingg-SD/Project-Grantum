@@ -10,7 +10,7 @@ from werkzeug.exceptions import HTTPException
 from .auth import firebase_verifier
 from .config import Settings
 
-EXPECTED_SCHEMA_REVISION = "0007"
+EXPECTED_SCHEMA_REVISION = "0008"
 
 
 def create_app(settings=None, *, test_verifier=None):
@@ -106,6 +106,8 @@ def create_app(settings=None, *, test_verifier=None):
             "workplanTasks": True,
             "bountyDrafts": True,
             "exportNarrative": True,
+            "savedGrants": True,
+            "visitedGrants": True,
         }
 
     from .attempts import routes as attempt_routes
