@@ -8,7 +8,9 @@ import type {
   ProjectKind,
   ProjectProfile,
   ProfileComparisonReport,
+  ProjectProfileAuditRecord,
 } from '../types/workspace';
+import { evaluateGrantMatch } from './grantMatching';
 import { normalizeProfileFieldValue } from './profileAudit';
 
 export {
@@ -337,106 +339,10 @@ export function buildProfileComparison(
   grant: Grant,
   project: ProjectProfile,
   revision: ProfileRevision,
-  requirements: string[] = []
+  requirements: string[] = [],
+  auditRecord?: ProjectProfileAuditRecord
 ): ProfileComparisonReport {
-  const fields = revision.fields;
-  const profileFacts: { clause: string; profileFact: string }[] = [];
-  const missingAreas: { gap: string; targetAction: string }[] = [];
-
-  if ((fields.mission ?? '').trim()) {
-    profileFacts.push({
-      clause: `${grant.funder} thematic scope (${grant.title})`,
-      profileFact: `Mission (${revision.id}): ${fields.mission.trim()}`,
-    });
-  } else {
-    missingAreas.push({
-      gap: 'Core Mission & Value Thesis is missing in Project Profile',
-      targetAction: 'Add Mission statement in Project Profile Dossier for thematic review.',
-    });
-  }
-
-  if ((fields.solution ?? '').trim()) {
-    profileFacts.push({
-      clause: 'Technical & delivery execution capability',
-      profileFact: `Approach (${revision.id}): ${fields.solution.trim()}`,
-    });
-  } else {
-    missingAreas.push({
-      gap: 'Technical / Program Approach is missing',
-      targetAction: 'Document technical methodology and delivery milestones in Project Profile.',
-    });
-  }
-
-  if ((fields.budget ?? '').trim()) {
-    profileFacts.push({
-      clause: `Funding envelope alignment (${grant.amount})`,
-      profileFact: `Budget plan (${revision.id}): ${fields.budget.trim()}`,
-    });
-  } else {
-    missingAreas.push({
-      gap: `No budget breakdown to compare against ${grant.amount} ceiling`,
-      targetAction: 'Enter Budget Envelope & Co-Funding details in Project Profile.',
-    });
-  }
-
-  for (const req of requirements.slice(0, 3)) {
-    const hasMatch =
-      (fields.problem ?? '').toLowerCase().includes(req.toLowerCase().slice(0, 6)) ||
-      (fields.solution ?? '').toLowerCase().includes(req.toLowerCase().slice(0, 6));
-    if (hasMatch) {
-      profileFacts.push({
-        clause: `Grant requirement: ${req}`,
-        profileFact: `Text overlap in ${project.name} revision ${revision.id}; review required`,
-      });
-    } else {
-      missingAreas.push({
-        gap: `Track requirement needs explicit evidence: "${req}"`,
-        targetAction: `Sync "${req}" into Drafting Studio and attach an https:// source link.`,
-      });
-    }
-  }
-
-  const profileRegion = (fields.region ?? '').trim();
-
-  const eligibilityGates = [
-    {
-      rule: `Geographic Jurisdiction (${grant.region})`,
-      status: profileRegion ? ('review' as const) : ('unknown' as const),
-      detail: profileRegion
-        ? `Project registered in "${profileRegion}" vs. grant region "${grant.region}".`
-        : 'Set Eligible Jurisdiction in Project Profile for regional review.',
-    },
-    {
-      rule: `Award Ceiling (${grant.amount})`,
-      status: (fields.budget ?? '').trim() ? ('review' as const) : ('unknown' as const),
-      detail: (fields.budget ?? '').trim()
-        ? `Profile budget ("${fields.budget.trim()}") recorded for ${grant.amount} window.`
-        : 'Add Budget Envelope in Project Profile for cost-share and cap review.',
-    },
-    {
-      rule: `Submission Window (${grant.deadline})`,
-      status: 'review' as const,
-      detail: `Active solicitation window (${grant.deadline}) listed in the catalog; current deadline has not been checked.`,
-    },
-    {
-      rule: 'Applicant Legal Entity Type',
-      status: (fields.entityType ?? '').trim() ? ('review' as const) : ('unknown' as const),
-      detail: (fields.entityType ?? '').trim()
-        ? `Entity classification: ${fields.entityType.trim()}.`
-        : 'Specify Legal Entity status in Project Profile before final compliance check.',
-    },
-  ];
-
-  return {
-    score: grant.matchPct,
-    profileRevisionId: revision.id,
-    projectName: project.name,
-    referenceUrl: null,
-    profileUpdatedAt: revision.createdAt.slice(0, 10),
-    profileFacts,
-    missingAreas,
-    eligibilityGates,
-  };
+  return evaluateGrantMatch(grant, project, revision, auditRecord, requirements);
 }
 
 const ROLE_CAPABILITIES: Record<CoWorkRole, readonly CoWorkAction[]> = {

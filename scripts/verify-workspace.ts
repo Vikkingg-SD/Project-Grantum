@@ -164,7 +164,10 @@ const matchReport = buildProfileComparison(
   workspace.revisions[2],
   ['Telemetry validation']
 );
-assert.equal(matchReport.score, 94);
+assert.equal(matchReport.profileComplete, false);
+assert.equal(matchReport.computedScore, null);
+assert.equal(matchReport.score, 0);
+assert.equal(matchReport.sectionComparisons.length, 4);
 assert.equal(matchReport.eligibilityGates.length, 4);
 assert.equal(canRolePerform('viewer', 'edit'), false);
 assert.equal(canRolePerform('reviewer', 'review'), true);
@@ -333,6 +336,48 @@ const staleReadiness = computeProfileReadiness(
   profileWs.revisions[1],
   auditRec
 );
+const completeMatchGrant1 = buildProfileComparison(
+  {
+    id: '1',
+    title: 'Climate Resilience Infrastructure',
+    funder: 'Northstar Foundation',
+    deadline: '28 days',
+    amount: '$250k–$500k',
+    matchPct: 0,
+    region: 'Global · Infrastructure',
+    summary: 'Deploy telemetry infrastructure across municipal water systems.',
+  },
+  profileWs.projects[0],
+  profileWs.revisions[1],
+  ['Mission', 'Solution']
+);
+const disqualifiedMatchGrant3 = buildProfileComparison(
+  {
+    id: '3',
+    title: 'Open Data for Public Good',
+    funder: 'The Meridian Trust',
+    deadline: '56 days',
+    amount: '$40k–$100k',
+    matchPct: 0,
+    region: 'CIS · Technology',
+    summary: 'Publish civic datasets for NGO teams.',
+    eligibilityCriteria: ['Registered NGO in CIS'],
+  },
+  profileWs.projects[0],
+  {
+    ...profileWs.revisions[1],
+    fields: {
+      ...profileWs.revisions[1].fields,
+      budget:
+        '$240,000 direct hardware R&D engineering request plus $60,000 confirmed municipal utility field calibration match',
+    },
+  },
+  ['Mission']
+);
+assert.equal(completeMatchGrant1.profileComplete, true);
+assert.equal(typeof completeMatchGrant1.computedScore, 'number');
+assert.equal(disqualifiedMatchGrant3.hardGateFailed, true);
+assert.equal((disqualifiedMatchGrant3.computedScore ?? 100) <= 39, true);
 assert.equal(staleReadiness.auditStatus, 'stale');
 assert.equal(
   staleReadiness.checklist.find((item) => item.key === 'mission')?.status,

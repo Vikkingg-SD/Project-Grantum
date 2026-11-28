@@ -1,11 +1,18 @@
 import { createDevicePersistence, type DeviceStorage } from '../src/store/devicePersistence';
 import {
+  BOUNTY_LOCATION_OTHER_NONE,
+  GRANTUM_BOUNTY_EMAIL,
+  buildBountyEmailDraft,
+  formatBountyLocation,
+  getCityStateOptionsForRegion,
   isBountyComplete,
   isSourceHistory,
+  isSubmittableSourceLink,
   normalizeSourceUrl,
   validateBountySubmission,
   validateSource,
   verifySourceLink,
+  verifySourceLinkLive,
   type SourceSuggestion,
 } from '../src/utils/sourceSuggestions';
 
@@ -40,12 +47,17 @@ async function main() {
       normalizeSourceUrl('javascript:alert(1)') === undefined
   );
   check(
-    'Given bogus, reserved, or bare generic domains When verified Then they are rejected while direct grant portal URLs and valid redirects confirm',
+    'Given bogus, reserved, or valid public URLs When verified Then bogus URLs fail while techcrunch.com and deep portal URLs classify priority without false confirmation',
     verifySourceLink('https://bullshit.com').status === 'unconfirmed-host' &&
       verifySourceLink('https://bullshit.com/grants').status === 'unconfirmed-host' &&
       verifySourceLink('https://whatever.com').status === 'unconfirmed-host' &&
       verifySourceLink('https://grants.nonexistent.invalid/call').status === 'unconfirmed-host' &&
-      verifySourceLink('https://randomportal.com').status === 'unconfirmed-host' &&
+      verifySourceLink('https://anything.org').status === 'format-valid' &&
+      verifySourceLink('https://anything.org').badgeLabel ===
+        'Correct format, unconfirmed | medium priority' &&
+      verifySourceLink('https://techcrunch.com').status === 'format-valid' &&
+      isSubmittableSourceLink(verifySourceLink('https://techcrunch.com')) &&
+      verifySourceLink('https://techcrunch.com').priorityTag === '#medium-priority' &&
       verifySourceLink('https://portal.org/out?redirect=https://bullshit.com').status ===
         'unconfirmed-host' &&
       verifySourceLink(
@@ -54,9 +66,34 @@ async function main() {
       verifySourceLink(
         'https://a.org/1?redirect=https://b.org/2?redirect=https://c.org/3?redirect=https://bullshit.com'
       ).status === 'unconfirmed-host' &&
-      verifySourceLink('https://climatefund.com/grants/2026-call').status === 'confirmed' &&
+      verifySourceLink('https://climatefund.com/grants/2026-call').status === 'format-valid' &&
+      verifySourceLink('https://climatefund.com/grants/2026-call').priorityTag ===
+        '#higher-priority' &&
+      verifySourceLink('https://climatefund.com/grants/2026-call').badgeLabel ===
+        'Correct format, unconfirmed | higher priority' &&
       verifySourceLink('https://portal.org/out?redirect=https://foundation.org/grants/2026#apply')
         .normalizedUrl === 'https://foundation.org/grants/2026'
+  );
+  const confirmedLive = await verifySourceLinkLive('https://techcrunch.com/grants/2026', {
+    fetcher: (async () =>
+      ({
+        ok: true,
+        json: async () => ({ archived_snapshots: { closest: { available: true } } }),
+      }) as Response) as typeof fetch,
+  });
+  const unconfirmedLive = await verifySourceLinkLive('https://anything-bs-unindexed.org', {
+    fetcher: (async () =>
+      ({
+        ok: true,
+        json: async () => ({ archived_snapshots: {} }),
+      }) as Response) as typeof fetch,
+  });
+  check(
+    'Given live script verification When URL is indexed vs unindexed Then confirmed vs format-valid unconfirmed priority status returns accurately',
+    confirmedLive.status === 'confirmed' &&
+      confirmedLive.badgeLabel === 'Link confirmed | higher priority' &&
+      unconfirmedLive.status === 'format-valid' &&
+      unconfirmedLive.badgeLabel === 'Correct format, unconfirmed | medium priority'
   );
   const invalidErrors = validateSource('', 'http://example.org', 'x'.repeat(1001));
   check(
@@ -77,33 +114,52 @@ async function main() {
     title: 'EU Horizon Call',
     url: 'https://bullshit.com',
     region: '',
+    regionChoice: 'Global',
+    cityStateChoice: BOUNTY_LOCATION_OTHER_NONE,
+    locationReasoning: '',
     prizePool: '',
     mission: '',
     note: '',
   });
   check(
-    'Given incomplete Bounty Hunt fields and bogus URL When validated Then url, region, prizePool, mission, and note fail',
+    'Given incomplete Bounty Hunt fields, missing Other/None reasoning, and bogus URL When validated Then url, locationReasoning, prizePool, mission, and note fail',
     Boolean(
       !incompleteBounty.title &&
       incompleteBounty.url &&
       incompleteBounty.region &&
+      incompleteBounty.locationReasoning &&
       incompleteBounty.prizePool &&
       incompleteBounty.mission &&
       incompleteBounty.note
     )
   );
+  const chosenCity = getCityStateOptionsForRegion('East Europe')[1];
   const completeBounty = {
     title: 'EU Horizon Call',
     url: 'https://ec.europa.eu/info/funding-tenders',
-    region: 'East Europe',
+    region: formatBountyLocation('East Europe', chosenCity, ''),
+    regionChoice: 'East Europe',
+    cityStateChoice: chosenCity,
+    locationReasoning: '',
+    linkConfirmed: true,
     prizePool: 'Not published',
     mission: 'Support digital public infrastructure.',
     note: 'Open to municipal consortia and NGOs.',
   };
+  const emailDraft = buildBountyEmailDraft(completeBounty, {
+    receiptId: 'BNT-TEST123',
+    verifiedStatus: 'confirmed',
+  });
   check(
-    'Given all 6 required Bounty Hunt fields including Not published prize pool When checked Then submission is complete',
+    'Given all structured Bounty Hunt fields When checked and drafted as email Then submission is valid and mailto targets grantumoff@gmail.com with priority tag',
     isBountyComplete(completeBounty) &&
-      !Object.values(validateBountySubmission(completeBounty)).some(Boolean)
+      !Object.values(validateBountySubmission(completeBounty)).some(Boolean) &&
+      emailDraft.to === GRANTUM_BOUNTY_EMAIL &&
+      emailDraft.priorityTag === '#higher-priority' &&
+      emailDraft.subject.includes('#higher-priority') &&
+      emailDraft.body.includes(`Region: East Europe`) &&
+      emailDraft.body.includes(`City / State: ${chosenCity}`) &&
+      emailDraft.mailtoUrl.startsWith(`mailto:${GRANTUM_BOUNTY_EMAIL}?`)
   );
 
   const sample: SourceSuggestion[] = [

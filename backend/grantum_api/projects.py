@@ -1,9 +1,12 @@
 import json
+from datetime import UTC, datetime
 from hashlib import sha256
 from typing import get_args
 
+from firebase_admin import auth as firebase_auth
+from firebase_admin import exceptions as firebase_exceptions
 from flask import Blueprint, abort, current_app, g, request
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 
 from .analytics import discard_pending
@@ -18,20 +21,32 @@ from .contracts import (
     ProjectUpdate,
     VersionPayload,
 )
+from .matching import evaluate_grant_project_match
 from .models import (
     Account,
+    AnalyticsEvent,
+    Attempt,
+    AttemptTask,
+    Audit,
+    Bounty,
+    Document,
     Membership,
+    Notice,
     Opportunity,
     Project,
     ProjectRevision,
+    Revision,
     SavedGrant,
     VisitedGrant,
     new_id,
 )
 from .requests import (
     account,
+    encode_cursor,
     identifier,
     optional_account,
+    paginated_response,
+    pagination_args,
     parse,
     project_access,
     require_version,
@@ -78,6 +93,223 @@ def save_settings():
     return account_view(actor)
 
 
+@routes.get("/auth/me/export")
+def export_account_data():
+    actor = account()
+    memberships = g.db.execute(
+        select(Membership, Project)
+        .join(Project, Project.id == Membership.project_id)
+        .where(Membership.account_id == actor.id)
+        .order_by(Project.name, Project.id)
+    ).all()
+    project_ids = [proj.id for _, proj in memberships]
+    attempts_rows = (
+        g.db.scalars(
+            select(Attempt)
+            .where(Attempt.project_id.in_(project_ids))
+            .order_by(Attempt.updated_at.desc(), Attempt.id)
+        ).all()
+        if project_ids
+        else []
+    )
+    bounties_rows = g.db.scalars(
+        select(Bounty).where(Bounty.account_id == actor.id).order_by(Bounty.id)
+    ).all()
+    saved_ids = g.db.scalars(
+        select(SavedGrant.grant_id)
+        .where(SavedGrant.account_id == actor.id)
+        .order_by(SavedGrant.created_at.desc())
+    ).all()
+    visited_rows = g.db.scalars(
+        select(VisitedGrant)
+        .where(VisitedGrant.account_id == actor.id)
+        .order_by(VisitedGrant.visited_at.desc())
+    ).all()
+    notices_rows = g.db.scalars(
+        select(Notice)
+        .where(Notice.account_id == actor.id)
+        .order_by(Notice.created_at.desc(), Notice.id)
+    ).all()
+    return {
+        "exportedAt": datetime.now(UTC).isoformat(),
+        "account": account_view(actor),
+        "projects": [project_view(proj, mem.role, mem.project_role) for mem, proj in memberships],
+        "attempts": [
+            {
+                "id": item.id,
+                "projectId": item.project_id,
+                "grantId": item.grant_id,
+                "title": item.title,
+                "status": item.status,
+                "version": item.version,
+                "updatedAt": item.updated_at.isoformat(),
+            }
+            for item in attempts_rows
+        ],
+        "bounties": [
+            {
+                "id": row.id,
+                "title": row.title,
+                "url": row.url,
+                "region": row.region,
+                "prizePool": row.prize_pool,
+                "mission": row.mission,
+                "note": row.note,
+                "status": row.status,
+            }
+            for row in bounties_rows
+        ],
+        "savedGrantIds": saved_ids,
+        "visitedGrants": [
+            {
+                "grantId": row.grant_id,
+                "matchPct": row.match_pct,
+                "visitedAt": row.visited_at.isoformat(),
+            }
+            for row in visited_rows
+        ],
+        "notifications": [
+            {
+                "id": row.id,
+                "message": row.message,
+                "read": row.read,
+                "createdAt": row.created_at.isoformat(),
+            }
+            for row in notices_rows
+        ],
+    }
+
+
+@routes.delete("/auth/me")
+def delete_account():
+    actor = account(lock=True)
+    auth_age = datetime.now(UTC).timestamp() - g.grantum_identity.authenticated_at
+    if not 0 <= auth_age <= 300:
+        abort(403, "Sign out and sign in again before deleting your account.")
+    actor_subject = actor.subject
+    memberships = g.db.execute(
+        select(Membership, Project)
+        .join(Project, Project.id == Membership.project_id)
+        .where(Membership.account_id == actor.id)
+        .order_by(Project.id)
+        .with_for_update()
+    ).all()
+
+    role_rank = {"editor": 0, "reviewer": 1, "viewer": 2, "owner": 3}
+    solo_project_ids: list[str] = []
+    shared_project_ids: list[str] = []
+
+    for mem, proj in memberships:
+        others = g.db.scalars(
+            select(Membership)
+            .where(Membership.project_id == proj.id, Membership.account_id != actor.id)
+            .with_for_update()
+        ).all()
+        if not others:
+            solo_project_ids.append(proj.id)
+        else:
+            shared_project_ids.append(proj.id)
+            if mem.role == "owner" and not any(other.role == "owner" for other in others):
+                successor = min(
+                    others, key=lambda row: (role_rank.get(row.role, 9), row.account_id)
+                )
+                successor.role = "owner"
+            g.db.delete(mem)
+
+    if shared_project_ids:
+        g.db.execute(
+            update(Project)
+            .where(Project.id.in_(shared_project_ids), Project.creation_account_id == actor.id)
+            .values(creation_account_id=None)
+        )
+        g.db.execute(
+            update(ProjectRevision)
+            .where(
+                ProjectRevision.project_id.in_(shared_project_ids),
+                ProjectRevision.actor_id == actor.id,
+            )
+            .values(actor_id=None)
+        )
+        shared_attempt_ids = g.db.scalars(
+            select(Attempt.id).where(Attempt.project_id.in_(shared_project_ids))
+        ).all()
+        if shared_attempt_ids:
+            g.db.execute(
+                delete(AttemptTask).where(
+                    AttemptTask.attempt_id.in_(shared_attempt_ids),
+                    AttemptTask.updated_by == actor.id,
+                )
+            )
+            survivor = g.db.scalar(
+                select(Membership.account_id)
+                .where(
+                    Membership.project_id.in_(shared_project_ids),
+                    Membership.account_id != actor.id,
+                )
+                .limit(1)
+            )
+            if survivor:
+                g.db.execute(
+                    update(Revision)
+                    .where(
+                        Revision.attempt_id.in_(shared_attempt_ids), Revision.actor_id == actor.id
+                    )
+                    .values(actor_id=survivor)
+                )
+
+    if solo_project_ids:
+        solo_attempt_ids = g.db.scalars(
+            select(Attempt.id).where(Attempt.project_id.in_(solo_project_ids))
+        ).all()
+        if solo_attempt_ids:
+            g.db.execute(delete(AttemptTask).where(AttemptTask.attempt_id.in_(solo_attempt_ids)))
+            g.db.execute(delete(Audit).where(Audit.attempt_id.in_(solo_attempt_ids)))
+            g.db.execute(delete(Revision).where(Revision.attempt_id.in_(solo_attempt_ids)))
+            g.db.execute(delete(Attempt).where(Attempt.id.in_(solo_attempt_ids)))
+        g.db.execute(delete(Document).where(Document.project_id.in_(solo_project_ids)))
+        g.db.execute(
+            delete(ProjectRevision).where(ProjectRevision.project_id.in_(solo_project_ids))
+        )
+        g.db.execute(delete(Membership).where(Membership.project_id.in_(solo_project_ids)))
+        g.db.execute(delete(Project).where(Project.id.in_(solo_project_ids)))
+
+    g.db.execute(
+        update(Project)
+        .where(Project.creation_account_id == actor.id)
+        .values(creation_account_id=None)
+    )
+    g.db.execute(
+        update(ProjectRevision).where(ProjectRevision.actor_id == actor.id).values(actor_id=None)
+    )
+    g.db.execute(delete(AttemptTask).where(AttemptTask.updated_by == actor.id))
+    g.db.execute(update(Bounty).where(Bounty.reviewed_by == actor.id).values(reviewed_by=None))
+    g.db.execute(delete(Bounty).where(Bounty.account_id == actor.id))
+    g.db.execute(delete(SavedGrant).where(SavedGrant.account_id == actor.id))
+    g.db.execute(delete(VisitedGrant).where(VisitedGrant.account_id == actor.id))
+    g.db.execute(delete(AnalyticsEvent).where(AnalyticsEvent.account_id == actor.id))
+    g.db.execute(delete(Notice).where(Notice.account_id == actor.id))
+    g.db.delete(actor)
+    g.db.flush()
+
+    firebase_status = "skipped"
+    firebase_app = current_app.extensions["grantum_firebase_app"]
+    try:
+        if firebase_app is not None:
+            firebase_auth.delete_user(actor_subject, app=firebase_app)
+            firebase_status = "deleted"
+    except firebase_auth.UserNotFoundError:
+        firebase_status = "not-found"
+    except firebase_exceptions.FirebaseError:
+        abort(503, "The identity service could not finish deletion. Try again.")
+
+    return {
+        "deleted": True,
+        "deletedSoloProjects": len(solo_project_ids),
+        "reassignedSharedProjects": len(shared_project_ids),
+        "firebaseStatus": firebase_status,
+    }
+
+
 @routes.get("/auth/onboarding/presets")
 def onboarding_presets():
     return {"projectTypes": get_args(ProjectType), "projectRoles": get_args(ProjectRole)}
@@ -102,7 +334,15 @@ def finish_onboarding():
     return account_view(actor)
 
 
-def grant_view(grant, *, detail=False, saved=False):
+def resolve_match_project(actor, project_id_raw):
+    if not actor or not project_id_raw:
+        return None
+    project, _ = project_access(project_id_raw, actor)
+    return project
+
+
+def grant_view(grant, *, detail=False, saved=False, project=None):
+    comparison = evaluate_grant_project_match(grant, project)
     result = {
         "id": grant.id,
         "title": grant.title,
@@ -111,17 +351,20 @@ def grant_view(grant, *, detail=False, saved=False):
         "amount": grant.amount,
         "region": grant.region,
         "summary": grant.summary,
-        "matchPct": 0,
+        "matchPct": comparison["score"],
+        "profileComplete": comparison["profileComplete"],
         "category": grant.category,
         "saved": bool(saved),
     }
     if detail:
         result["requirements"] = grant.requirements
+        result["comparison"] = comparison
     return result
 
 
 @routes.get("/grants")
 def grants():
+    limit, cursor = pagination_args(default_limit=100, max_limit=100)
     query = select(Opportunity)
     term = request.args.get("q", "").strip()[:120]
     if term:
@@ -151,10 +394,25 @@ def grants():
             if actor
             else set()
         )
-    return [
-        grant_view(row, saved=True if saved_filter else row.id in saved_ids)
-        for row in g.db.scalars(query.order_by(Opportunity.title).limit(100))
+    match_project = resolve_match_project(actor, request.args.get("projectId", "").strip() or None)
+    if cursor is not None:
+        if len(cursor) != 2 or not all(isinstance(part, str) for part in cursor):
+            abort(422, "Invalid pagination cursor.")
+        query = query.where(tuple_(Opportunity.title, Opportunity.id) > (cursor[0], cursor[1]))
+    rows = g.db.scalars(query.order_by(Opportunity.title, Opportunity.id).limit(limit + 1)).all()
+    payload = [
+        grant_view(
+            row,
+            saved=True if saved_filter else row.id in saved_ids,
+            project=match_project,
+        )
+        for row in rows
     ]
+    return paginated_response(
+        payload,
+        limit,
+        lambda item: encode_cursor(item["title"], item["id"]),
+    )
 
 
 @routes.get("/grants/<grant_id>")
@@ -164,7 +422,8 @@ def grant(grant_id):
         abort(404, "This opportunity is unavailable.")
     actor = optional_account()
     is_saved = bool(actor and g.db.get(SavedGrant, (actor.id, record.id)) is not None)
-    return grant_view(record, detail=True, saved=is_saved)
+    match_project = resolve_match_project(actor, request.args.get("projectId", "").strip() or None)
+    return grant_view(record, detail=True, saved=is_saved, project=match_project)
 
 
 @routes.post("/grants/<grant_id>/save")

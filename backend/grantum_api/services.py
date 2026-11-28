@@ -1,24 +1,40 @@
 import json
 from base64 import b64encode
+from datetime import datetime
+from functools import lru_cache
 from hashlib import sha256
 from io import BytesIO
+from pathlib import Path
 from xml.sax.saxutils import escape
 
 from docx import Document as WordDocument
 from flask import Blueprint, abort, g
 from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 
 from .analytics import record
 from .attempts import EDIT
-from .contracts import BountyPayload, BountyResubmission, BountyReview, ExportPayload, TextDocument
+from .contracts import (
+    BountyPayload,
+    BountyResubmission,
+    BountyReview,
+    ExportPayload,
+    LinkVerifyPayload,
+    TextDocument,
+)
+from .link_verifier import verify_public_source_url
 from .models import Audit, Bounty, Document, Notice, new_id
 from .requests import (
     account,
     attempt_access,
+    encode_cursor,
     identifier,
+    paginated_response,
+    pagination_args,
     parse,
     project_access,
     require_version,
@@ -49,11 +65,25 @@ def bounty_details_hash(title, url, note, region="", prize_pool="", mission=""):
     ).hexdigest()
 
 
+@routes.post("/bounties/verify-link")
+def verify_bounty_link():
+    account()
+    payload = parse(LinkVerifyPayload)
+    return verify_public_source_url(payload.url)
+
+
 @routes.get("/bounties")
 def bounties():
     actor = account()
-    query = select(Bounty).where(Bounty.account_id == actor.id).order_by(Bounty.id).limit(100)
-    return [bounty_view(record) for record in g.db.scalars(query)]
+    limit, cursor = pagination_args(default_limit=100, max_limit=100)
+    query = select(Bounty).where(Bounty.account_id == actor.id)
+    if cursor is not None:
+        if len(cursor) != 1 or not isinstance(cursor[0], str):
+            abort(422, "Invalid pagination cursor.")
+        query = query.where(Bounty.id > cursor[0])
+    rows = g.db.scalars(query.order_by(Bounty.id).limit(limit + 1)).all()
+    payload = [bounty_view(record) for record in rows]
+    return paginated_response(payload, limit, lambda item: encode_cursor(item["id"]))
 
 
 @routes.post("/bounties")
@@ -168,8 +198,15 @@ def delete_bounty_draft(bounty_id):
 @routes.get("/staff/bounties")
 def moderation_queue():
     staff()
-    query = select(Bounty).where(Bounty.status == "pending").order_by(Bounty.id).limit(100)
-    return [bounty_view(record) for record in g.db.scalars(query)]
+    limit, cursor = pagination_args(default_limit=100, max_limit=100)
+    query = select(Bounty).where(Bounty.status == "pending")
+    if cursor is not None:
+        if len(cursor) != 1 or not isinstance(cursor[0], str):
+            abort(422, "Invalid pagination cursor.")
+        query = query.where(Bounty.id > cursor[0])
+    rows = g.db.scalars(query.order_by(Bounty.id).limit(limit + 1)).all()
+    payload = [bounty_view(record) for record in rows]
+    return paginated_response(payload, limit, lambda item: encode_cursor(item["id"]))
 
 
 @routes.post("/staff/bounties/<bounty_id>/review")
@@ -193,21 +230,33 @@ def review_bounty(bounty_id):
 @routes.get("/notifications")
 def notices():
     actor = account()
-    query = (
-        select(Notice)
-        .where(Notice.account_id == actor.id)
-        .order_by(Notice.created_at.desc())
-        .limit(100)
-    )
-    return [
+    limit, cursor = pagination_args(default_limit=100, max_limit=100)
+    query = select(Notice).where(Notice.account_id == actor.id)
+    if cursor is not None:
+        if len(cursor) != 2 or not all(isinstance(part, str) for part in cursor):
+            abort(422, "Invalid pagination cursor.")
+        try:
+            cursor_dt = datetime.fromisoformat(cursor[0])
+        except ValueError:
+            abort(422, "Invalid pagination cursor.")
+        query = query.where(tuple_(Notice.created_at, Notice.id) < (cursor_dt, cursor[1]))
+    rows = g.db.scalars(
+        query.order_by(Notice.created_at.desc(), Notice.id.desc()).limit(limit + 1)
+    ).all()
+    payload = [
         {
             "id": notice.id,
             "message": notice.message,
             "read": notice.read,
             "createdAt": notice.created_at.isoformat(),
         }
-        for notice in g.db.scalars(query)
+        for notice in rows
     ]
+    return paginated_response(
+        payload,
+        limit,
+        lambda item: encode_cursor(item["createdAt"], item["id"]),
+    )
 
 
 @routes.post("/notifications/<notice_id>/read")
@@ -285,6 +334,25 @@ def clean_xml(value):
     )
 
 
+@lru_cache(maxsize=1)
+def _pdf_fonts():
+    fonts_dir = Path(__file__).resolve().parent / "fonts"
+    regular = fonts_dir / "Inter_400Regular.ttf"
+    bold = fonts_dir / "Inter_700Bold.ttf"
+    if regular.is_file() and bold.is_file():
+        pdfmetrics.registerFont(TTFont("GrantumInter", str(regular)))
+        pdfmetrics.registerFont(TTFont("GrantumInter-Bold", str(bold)))
+        pdfmetrics.registerFontFamily(
+            "GrantumInter",
+            normal="GrantumInter",
+            bold="GrantumInter-Bold",
+            italic="GrantumInter",
+            boldItalic="GrantumInter-Bold",
+        )
+        return "GrantumInter", "GrantumInter-Bold"
+    return "Helvetica", "Helvetica-Bold"
+
+
 def build_export(attempt, fmt):
     sections = [(section["name"], section["text"]) for section in attempt.sections]
     outputs_line = "Requested outputs: " + ", ".join(attempt.outputs or ["application"])
@@ -347,7 +415,11 @@ def build_export(attempt, fmt):
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             "docx",
         )
+    regular_font, bold_font = _pdf_fonts()
     styles = getSampleStyleSheet()
+    styles["Title"].fontName = bold_font
+    styles["Heading2"].fontName = bold_font
+    styles["BodyText"].fontName = regular_font
     story = [
         Paragraph(escape(clean_xml(attempt.title)), styles["Title"]),
         Paragraph(escape(clean_xml(outputs_line)), styles["BodyText"]),

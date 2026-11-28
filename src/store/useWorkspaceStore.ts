@@ -3,11 +3,19 @@ import { createDevicePersistence, type PersistenceStatus } from './devicePersist
 import { getDeviceStorage } from './deviceStorage';
 import { DEFAULT_REQUIRED_SECTIONS } from '@/config/constants';
 import { ENV } from '@/config/env';
-import { MOCK_AWARD_APPLICATION_ID } from '@/mock/seeds';
 import { isWorkSlotReadyToFinish } from '@/utils/drafting';
 import { acknowledgeNotificationId, isNotificationReadIdList } from '@/utils/notifications';
 import type { VisitedGrantRecord } from '@/utils/dashboardStats';
 import { useWorkbenchStore } from './useWorkbenchStore';
+import {
+  buildInitialWorkspace,
+  INITIAL_ADMIN_QUEUE,
+  isStringIdList,
+  isVisitedGrantMap,
+  sanitizeProjectRoles,
+  VALID_ROLES,
+  type PersistedSlice,
+} from './workspaceSeeds';
 import type {
   AdminAuditEntry,
   AdminQueueItem,
@@ -23,7 +31,6 @@ import {
   archiveProject,
   auditProjectProfile,
   canRolePerform,
-  emptyWorkspace,
   isProfileAuditMap,
   pullProfileRevision,
   saveProject,
@@ -33,229 +40,6 @@ import {
 } from '@/utils/workspace';
 
 const STORAGE_KEY = 'grantum.workspace.v1';
-
-function buildInitialWorkspace(): Workspace {
-  let ws = emptyWorkspace();
-  ws = saveProject(ws, {
-    projectId: 'project-1',
-    revisionId: 'rev-p1-v1',
-    name: 'CleanWater AI Infrastructure',
-    kind: 'startup',
-    authorId: 'Founder Lead',
-    createdAt: '2026-11-10T09:00:00Z',
-    summary: 'Initial project profile dossier v1',
-    fields: {
-      mission:
-        'Deploy low-power acoustic leak telemetry across aging municipal water grids so utilities detect underground pipe ruptures within minutes, cut treated-water loss by over half, and stabilize resilient regional water service.',
-      problem:
-        'Aging municipal distribution pipes lose 28% of treated drinking water before reaching households, causing $420M in annual utility waste, frequent pressure drops across underserved wards, and delayed emergency leak isolation crews.',
-      solution:
-        'Install battery-powered edge-AI hydrophone sensor nodes along primary feeder mains, correlate transient acoustic signatures in real time, and trigger automated district-meter pressure-valve isolation with utility dispatch telemetry.',
-      region: 'Global, East Europe',
-      beneficiaries: '',
-      budget: '',
-      entityType: '',
-      teamLead: '',
-    },
-  });
-  ws = saveProject(ws, {
-    projectId: 'project-1',
-    revisionId: 'rev-p1-v2',
-    name: 'CleanWater AI Infrastructure',
-    kind: 'startup',
-    authorId: 'Founder Lead',
-    createdAt: '2026-11-11T14:30:00Z',
-    summary: 'Add co-funding budget envelope and entity registration details (v2)',
-    fields: {
-      mission:
-        'Deploy low-power acoustic leak telemetry across aging municipal water grids so utilities detect underground pipe ruptures within minutes, cut treated-water loss by over half, and stabilize resilient regional water service.',
-      problem:
-        'Aging municipal distribution pipes lose 28% of treated drinking water before reaching households, causing $420M in annual utility waste, frequent pressure drops across underserved wards, and delayed emergency leak isolation crews.',
-      solution:
-        'Install battery-powered edge-AI hydrophone sensor nodes along primary feeder mains, correlate transient acoustic signatures in real time, and trigger automated district-meter pressure-valve isolation with utility dispatch telemetry.',
-      region: 'Global, East Europe',
-      beneficiaries:
-        'Twelve municipal water utilities serving 1.4M residential and institutional residents across high-loss coastal and inland districts, prioritizing public clinics and low-income neighborhoods.',
-      budget:
-        '$240,000 direct R&D hardware and calibration engineering plus $60,000 confirmed municipal utility co-funding and field maintenance match.',
-      entityType: 'For-profit Startup (C-Corp / LLC)',
-      teamLead: '',
-    },
-  });
-  ws = saveProject(ws, {
-    projectId: 'project-2',
-    revisionId: 'rev-p2-v1',
-    name: 'Community Health & STEM Lab',
-    kind: 'social',
-    authorId: 'Program Director',
-    createdAt: '2026-11-11T10:15:00Z',
-    summary: 'Initial regional STEM & rural clinic resilience profile v1',
-    fields: {
-      mission:
-        'Equip underserved rural clinics and technical secondary schools with modular solar diagnostics, cold-chain monitoring, and hands-on STEM training labs so local practitioners sustain independent preventive care year-round.',
-      problem:
-        'Over 60% of regional rural clinics face weekly grid outages that compromise vaccine cold storage, force costly patient referrals across 80km corridors, and leave vocational students without accredited diagnostic lab instrumentation.',
-      solution:
-        'Deploy pre-wired solar micro-labs with low-voltage cold-chain telemetry, point-of-care diagnostic benches, and accredited curriculum modules enabling local clinical staff and instructors to maintain hardware without external contractors.',
-      region: 'East Europe, CIS',
-      beneficiaries:
-        'Forty-five rural primary care clinics, 3,200 vocational health and engineering students, and 180,000 residents across remote agricultural municipalities.',
-      budget:
-        '$150,000 program grant request covering solar micro-lab kits, regional training workshops, and 12-month calibration support.',
-      entityType: 'Nonprofit / 501(c)(3) Foundation',
-      teamLead:
-        'Dr. Elena Rostova, Principal Program Lead — 12 years leading rural clinical grants',
-    },
-  });
-
-  const app1: ApplicationBundle = {
-    id: MOCK_AWARD_APPLICATION_ID,
-    projectId: 'project-1',
-    grantId: '1',
-    fundingRoundId: 'round-2026-q4',
-    profileRevisionId: 'rev-p1-v1',
-    template: { id: 'tpl-startup', version: '1.0' },
-    status: 'drafting',
-    artifacts: [
-      { id: 'art-1', kind: 'application', title: 'Application Narrative', revisionId: 'draft-v1' },
-      {
-        id: 'art-2',
-        kind: 'pitch-deck',
-        title: 'Investor & Funder Pitch Deck',
-        revisionId: 'deck-v1',
-      },
-    ],
-    updatedAt: '2026-11-11T11:00:00Z',
-    submittedSnapshot: null,
-  };
-
-  const app2: ApplicationBundle = {
-    id: 'app-p2-g1',
-    projectId: 'project-2',
-    grantId: '1',
-    fundingRoundId: 'round-2026-q4',
-    profileRevisionId: 'rev-p2-v1',
-    template: { id: 'tpl-social', version: '1.0' },
-    status: 'review',
-    artifacts: [
-      {
-        id: 'art-3',
-        kind: 'application',
-        title: 'Community Grant Narrative',
-        revisionId: 'draft-v1',
-      },
-      { id: 'art-4', kind: 'document', title: 'Clinic MoU & Budget Annex', revisionId: 'doc-v1' },
-    ],
-    updatedAt: '2026-11-11T16:20:00Z',
-    submittedSnapshot: null,
-  };
-
-  ws = addApplication(ws, app1);
-  ws = {
-    ...ws,
-    applications: [...ws.applications, app2],
-  };
-  return ws;
-}
-
-const INITIAL_ADMIN_QUEUE: AdminQueueItem[] = [
-  {
-    id: 'adm-1',
-    category: 'failed-job',
-    title: 'Export worker timeout: Proposal #104 DOCX bundle',
-    detail: 'Worker queue timed out after 15s waiting for annex table serialization.',
-    status: 'pending',
-    updatedAt: '2026-11-12T07:40:00Z',
-    actor: 'system-worker',
-    sourceUrl: 'https://ops.grantum.app/jobs/export-104',
-    lastCheckedAt: '2026-11-12T07:40:00Z',
-    failureContext: 'ETIMEDOUT at annex serializer step 3/4 (15,000ms budget exceeded).',
-  },
-  {
-    id: 'adm-2',
-    category: 'stale-catalog',
-    title: 'Stale deadline alert: Horizon CleanTech Catalyst (#1)',
-    detail: 'Official portal solicitation page updated annex deadline metadata 6 hours ago.',
-    status: 'pending',
-    updatedAt: '2026-11-12T08:05:00Z',
-    actor: 'catalog-monitor',
-    sourceUrl: 'https://funding.horizon-cleantech.org/calls/2026',
-    lastCheckedAt: '2026-11-12T08:05:00Z',
-    failureContext: 'Cached digest differs from source ETag; manual deadline review pending.',
-  },
-  {
-    id: 'adm-3',
-    category: 'bounty-suggestion',
-    title: 'User bounty: Danube Basin Climate Resilience Fund 2027',
-    detail: 'Submitted by usr_94f8a2c1 with official EU cohesion URL reference.',
-    status: 'pending',
-    updatedAt: '2026-11-12T08:25:00Z',
-    actor: 'usr_94f8a2c1',
-    sourceUrl: 'https://danube-climate.org/grants/2027',
-    lastCheckedAt: '2026-11-12T08:25:00Z',
-    failureContext: 'Awaiting staff verification before catalog indexing and bounty eligibility.',
-  },
-];
-
-interface PersistedSlice {
-  workspace: Workspace;
-  activeProjectId: string;
-  activeRole: CoWorkRole;
-  projectRoles?: Record<string, CoWorkRole>;
-  nickname: string;
-  digestEnabled: boolean;
-  launchTourCompleted?: boolean;
-  supportPromptDismissedAt?: string | null;
-  readNotificationIds?: string[];
-  adminQueue?: AdminQueueItem[];
-  adminAuditLog?: AdminAuditEntry[];
-  profileAudits?: Record<string, ProjectProfileAuditRecord>;
-  savedGrantIds?: string[];
-  visitedGrants?: Record<string, VisitedGrantRecord>;
-  userStartedApplicationIds?: string[];
-  activeChosenApplicationId?: string | null;
-  awardedApplicationIds?: string[];
-}
-
-const VALID_ROLES = new Set<CoWorkRole>(['owner', 'editor', 'reviewer', 'viewer']);
-
-function isStringIdList(value: unknown): value is string[] {
-  return (
-    Array.isArray(value) &&
-    value.every((item) => typeof item === 'string' && item.trim().length > 0 && item.length <= 160)
-  );
-}
-
-function isVisitedGrantMap(value: unknown): value is Record<string, VisitedGrantRecord> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  return Object.entries(value as Record<string, unknown>).every(
-    ([grantId, entry]) =>
-      Boolean(grantId.trim()) &&
-      Boolean(entry && typeof entry === 'object' && !Array.isArray(entry)) &&
-      typeof (entry as VisitedGrantRecord).matchPct === 'number' &&
-      Number.isFinite((entry as VisitedGrantRecord).matchPct) &&
-      typeof (entry as VisitedGrantRecord).visitedAt === 'string'
-  );
-}
-
-function sanitizeProjectRoles(
-  raw: Record<string, CoWorkRole> | undefined,
-  projects: readonly { id: string }[],
-  fallbackRole: CoWorkRole
-): Record<string, CoWorkRole> {
-  const safeFallback: CoWorkRole = VALID_ROLES.has(fallbackRole) ? fallbackRole : 'owner';
-  const result: Record<string, CoWorkRole> = {};
-  for (const project of projects) {
-    const candidate = raw?.[project.id];
-    result[project.id] = candidate && VALID_ROLES.has(candidate) ? candidate : safeFallback;
-  }
-  if (raw) {
-    for (const [id, role] of Object.entries(raw)) {
-      if (VALID_ROLES.has(role) && !(id in result)) result[id] = role;
-    }
-  }
-  return result;
-}
 
 const persistence = createDevicePersistence<PersistedSlice>(
   STORAGE_KEY,
@@ -298,6 +82,7 @@ export interface WorkspaceStoreState {
   userStartedApplicationIds: string[];
   activeChosenApplicationId: string | null;
   awardedApplicationIds: string[];
+  hasUserWorkspaceAction: boolean;
   toggleSavedGrant: (grantId: string) => void;
   recordGrantVisit: (grantId: string, matchPct: number) => void;
   selectActiveApplication: (applicationId: string) => void;
@@ -371,6 +156,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
           ? next.activeChosenApplicationId
           : current.activeChosenApplicationId,
       awardedApplicationIds: next.awardedApplicationIds ?? current.awardedApplicationIds,
+      hasUserWorkspaceAction: next.hasUserWorkspaceAction ?? current.hasUserWorkspaceAction,
     };
     return persistence.save(merged, (persistenceStatus) => set({ persistenceStatus }));
   };
@@ -396,11 +182,13 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       workspace: nextWorkspace,
       userStartedApplicationIds: nextStarted,
       activeChosenApplicationId: newApp.id,
+      hasUserWorkspaceAction: true,
     });
     set({
       workspace: nextWorkspace,
       userStartedApplicationIds: nextStarted,
       activeChosenApplicationId: newApp.id,
+      hasUserWorkspaceAction: true,
       persistenceStatus,
     });
     return newApp;
@@ -459,6 +247,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
     awardedApplicationIds: isStringIdList(initialLoad.slice?.awardedApplicationIds)
       ? initialLoad.slice.awardedApplicationIds
       : [],
+    hasUserWorkspaceAction: initialLoad.slice?.hasUserWorkspaceAction === true,
 
     toggleSavedGrant: (grantId) =>
       set((state) => {
@@ -467,8 +256,11 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         const nextSaved = state.savedGrantIds.includes(cleanId)
           ? state.savedGrantIds.filter((id) => id !== cleanId)
           : [...state.savedGrantIds, cleanId];
-        const persistenceStatus = persistState({ savedGrantIds: nextSaved });
-        return { savedGrantIds: nextSaved, persistenceStatus };
+        const persistenceStatus = persistState({
+          savedGrantIds: nextSaved,
+          hasUserWorkspaceAction: true,
+        });
+        return { savedGrantIds: nextSaved, hasUserWorkspaceAction: true, persistenceStatus };
       }),
 
     recordGrantVisit: (grantId, matchPct) =>
@@ -501,17 +293,20 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
           : [...state.userStartedApplicationIds, cleanId];
         if (
           state.activeChosenApplicationId === cleanId &&
-          nextStarted === state.userStartedApplicationIds
+          nextStarted === state.userStartedApplicationIds &&
+          state.hasUserWorkspaceAction
         ) {
           return state;
         }
         const persistenceStatus = persistState({
           activeChosenApplicationId: cleanId,
           userStartedApplicationIds: nextStarted,
+          hasUserWorkspaceAction: true,
         });
         return {
           activeChosenApplicationId: cleanId,
           userStartedApplicationIds: nextStarted,
+          hasUserWorkspaceAction: true,
           persistenceStatus,
         };
       }),
@@ -521,8 +316,15 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         const cleanId = applicationId.trim();
         if (!cleanId || state.awardedApplicationIds.includes(cleanId)) return state;
         const nextAwarded = [...state.awardedApplicationIds, cleanId];
-        const persistenceStatus = persistState({ awardedApplicationIds: nextAwarded });
-        return { awardedApplicationIds: nextAwarded, persistenceStatus };
+        const persistenceStatus = persistState({
+          awardedApplicationIds: nextAwarded,
+          hasUserWorkspaceAction: true,
+        });
+        return {
+          awardedApplicationIds: nextAwarded,
+          hasUserWorkspaceAction: true,
+          persistenceStatus,
+        };
       }),
 
     setActiveProject: (projectId) =>
@@ -530,8 +332,17 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         const cleanId = projectId.trim();
         if (!state.workspace.projects.some((project) => project.id === cleanId)) return state;
         const activeRole = state.projectRoles[cleanId] ?? 'owner';
-        const persistenceStatus = persistState({ activeProjectId: cleanId, activeRole });
-        return { activeProjectId: cleanId, activeRole, persistenceStatus };
+        const persistenceStatus = persistState({
+          activeProjectId: cleanId,
+          activeRole,
+          hasUserWorkspaceAction: true,
+        });
+        return {
+          activeProjectId: cleanId,
+          activeRole,
+          hasUserWorkspaceAction: true,
+          persistenceStatus,
+        };
       }),
 
     saveProjectProfile: (input) =>
@@ -571,12 +382,14 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
           activeProjectId: projectId,
           activeRole: nextRole,
           projectRoles: nextProjectRoles,
+          hasUserWorkspaceAction: true,
         });
         return {
           workspace: nextWorkspace,
           activeProjectId: projectId,
           activeRole: nextRole,
           projectRoles: nextProjectRoles,
+          hasUserWorkspaceAction: true,
           persistenceStatus,
         };
       }),
@@ -617,8 +430,11 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
           .slice(0, keys.length - 100);
         for (const key of dropKeys) delete nextAudits[key];
       }
-      const persistenceStatus = persistState({ profileAudits: nextAudits });
-      set({ profileAudits: nextAudits, persistenceStatus });
+      const persistenceStatus = persistState({
+        profileAudits: nextAudits,
+        hasUserWorkspaceAction: true,
+      });
+      set({ profileAudits: nextAudits, hasUserWorkspaceAction: true, persistenceStatus });
       return record;
     },
 
@@ -688,8 +504,11 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
           applicationId,
           new Date().toISOString()
         );
-        const persistenceStatus = persistState({ workspace: nextWorkspace });
-        return { workspace: nextWorkspace, persistenceStatus };
+        const persistenceStatus = persistState({
+          workspace: nextWorkspace,
+          hasUserWorkspaceAction: true,
+        });
+        return { workspace: nextWorkspace, hasUserWorkspaceAction: true, persistenceStatus };
       }),
 
     setWorkSlotProfileRevision: (applicationId, revisionId) =>
@@ -705,8 +524,11 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
           new Date().toISOString()
         );
         if (nextWorkspace === state.workspace) return state;
-        const persistenceStatus = persistState({ workspace: nextWorkspace });
-        return { workspace: nextWorkspace, persistenceStatus };
+        const persistenceStatus = persistState({
+          workspace: nextWorkspace,
+          hasUserWorkspaceAction: true,
+        });
+        return { workspace: nextWorkspace, hasUserWorkspaceAction: true, persistenceStatus };
       }),
 
     markWorkSlotSubmitted: (applicationId, receiptReference) =>
@@ -742,8 +564,11 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
               : app
           ),
         };
-        const persistenceStatus = persistState({ workspace: nextWorkspace });
-        return { workspace: nextWorkspace, persistenceStatus };
+        const persistenceStatus = persistState({
+          workspace: nextWorkspace,
+          hasUserWorkspaceAction: true,
+        });
+        return { workspace: nextWorkspace, hasUserWorkspaceAction: true, persistenceStatus };
       }),
 
     setWorkSlotReviewStatus: (applicationId, nextStatus, requiredSections) =>
@@ -782,8 +607,11 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
             app.id === applicationId ? { ...app, status: nextStatus, updatedAt: now } : app
           ),
         };
-        const persistenceStatus = persistState({ workspace: nextWorkspace });
-        return { workspace: nextWorkspace, persistenceStatus };
+        const persistenceStatus = persistState({
+          workspace: nextWorkspace,
+          hasUserWorkspaceAction: true,
+        });
+        return { workspace: nextWorkspace, hasUserWorkspaceAction: true, persistenceStatus };
       }),
 
     setRole: (role) => get().setProjectRole(get().activeProjectId, role),
@@ -935,6 +763,7 @@ export async function hydrateWorkspace() {
       awardedApplicationIds: isStringIdList(slice.awardedApplicationIds)
         ? slice.awardedApplicationIds
         : [],
+      hasUserWorkspaceAction: slice.hasUserWorkspaceAction === true,
     });
   });
   useWorkspaceStore.setState({ hydrated: true, persistenceStatus: persistence.status });

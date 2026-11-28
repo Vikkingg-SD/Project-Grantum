@@ -154,12 +154,27 @@ export interface MatchEligibilityItem {
   detail: string;
 }
 
+export type ComparisonAlignmentStatus = 'aligned' | 'review' | 'mismatch' | 'missing';
+
+export interface SectionComparisonItem {
+  sectionTitle: string;
+  grantLabel: string;
+  grantText: string;
+  projectLabel: string;
+  projectText: string;
+  status: ComparisonAlignmentStatus;
+}
+
 export interface ProfileComparisonReport {
   score: number;
+  computedScore: number | null;
+  profileComplete: boolean;
+  hardGateFailed?: boolean;
   profileRevisionId: string;
   projectName: string;
   referenceUrl: string | null;
   profileUpdatedAt: string;
+  sectionComparisons: SectionComparisonItem[];
   profileFacts: { clause: string; profileFact: string }[];
   missingAreas: { gap: string; targetAction: string }[];
   eligibilityGates: MatchEligibilityItem[];

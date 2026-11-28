@@ -1,18 +1,37 @@
 import { useRef, useState } from 'react';
-import { View } from 'react-native';
+import { Linking, Platform, Pressable, View } from 'react-native';
 import { randomUUID } from 'expo-crypto';
 import { useQuery } from '@tanstack/react-query';
 import { ApiError } from '@/api/client';
 import { AppButton } from '@/components/atoms/AppButton';
 import { AppInput } from '@/components/atoms/AppInput';
 import { AppText } from '@/components/atoms/AppText';
+import { StatusBadge } from '@/components/atoms/StatusBadge';
+import { ProjectSelectDropdown } from '@/components/molecules/ProjectSelectDropdown';
+import {
+  BOUNTY_LOCATION_OTHER_NONE,
+  BOUNTY_REGION_OPTIONS,
+  GRANTUM_BOUNTY_EMAIL,
+  buildBountyEmailDraft,
+  formatBountyLocation,
+  getCityStateOptionsForRegion,
+  isSubmittableSourceLink,
+  parseBountyLocation,
+  verifySourceLink,
+  verifySourceLinkLive,
+  type BountyEmailDraft,
+  type SourceIndexResult,
+  type SourceLinkVerificationResult,
+} from '@/utils/sourceSuggestions';
 import { actionStyles, ActionMessage, Card, QueryMessage, useAction } from './ui';
 import type { Bounty, BountyStatus, ConnectedClient, Notice, Session } from './api';
+import { downloadAccountJson } from './download';
 
 type Props = { api: ConnectedClient; scope: readonly string[] };
 
 export function BountyPane({ api, scope, staff = false }: Props & { staff?: boolean }) {
   const [revising, setRevising] = useState<string>();
+  const [emailDraft, setEmailDraft] = useState<BountyEmailDraft | null>(null);
   const action = useAction();
   const path = staff ? '/staff/bounties' : '/bounties';
   const query = useQuery({
@@ -21,14 +40,36 @@ export function BountyPane({ api, scope, staff = false }: Props & { staff?: bool
     refetchOnMount: 'always',
     refetchOnWindowFocus: 'always',
   });
+
+  function prepareEmail(draft: BountyEmailDraft) {
+    setEmailDraft(draft);
+    if (Platform.OS !== 'web') void Linking.openURL(draft.mailtoUrl).catch(() => undefined);
+  }
+
   return (
     <View style={actionStyles.block}>
       <AppText variant="h2">{staff ? 'Source moderation' : 'Bounty Hunt'}</AppText>
       {!staff && (
         <Card>
           <AppText variant="h3">Suggest a funding source</AppText>
-          <SourceForm api={api} refresh={() => query.refetch()} />
+          <SourceForm api={api} refresh={() => query.refetch()} prepareEmail={prepareEmail} />
         </Card>
+      )}
+      {emailDraft && (
+        <Pressable
+          accessibilityRole="link"
+          accessibilityLabel={`Open drafted email to ${emailDraft.to}`}
+          {...(Platform.OS === 'web' ? ({ href: emailDraft.mailtoUrl } as object) : {})}
+          onPress={
+            Platform.OS === 'web'
+              ? undefined
+              : () => void Linking.openURL(emailDraft.mailtoUrl).catch(() => undefined)
+          }
+        >
+          <AppText color="primary">
+            Drafted email to {emailDraft.to} ({emailDraft.priorityTag})
+          </AppText>
+        </Pressable>
       )}
       <QueryMessage
         pending={query.isPending}
@@ -66,6 +107,7 @@ export function BountyPane({ api, scope, staff = false }: Props & { staff?: bool
               source={record}
               cancel={() => setRevising(undefined)}
               refresh={() => query.refetch()}
+              prepareEmail={prepareEmail}
               onSubmitted={() => setRevising(undefined)}
             />
           ) : record.status === 'draft' ? (
@@ -77,7 +119,7 @@ export function BountyPane({ api, scope, staff = false }: Props & { staff?: bool
                 disabled={action.busy}
                 onPress={() =>
                   void action.run(async () => {
-                    await api.patch('/bounties/' + record.id, {
+                    const updated = await api.patch<Bounty>('/bounties/' + record.id, {
                       title: record.title,
                       url: record.url,
                       note: record.note,
@@ -87,8 +129,9 @@ export function BountyPane({ api, scope, staff = false }: Props & { staff?: bool
                       version: record.version,
                       submit: true,
                     });
+                    prepareEmail(buildBountyEmailDraft(updated, { receiptId: updated.id }));
                     await query.refetch();
-                  }, 'Draft submitted for staff review.')
+                  }, 'Draft queued for staff review.')
                 }
               />
               <AppButton
@@ -119,28 +162,44 @@ function SourceForm({
   source,
   cancel,
   refresh,
+  prepareEmail,
   onSubmitted,
 }: {
   api: ConnectedClient;
   source?: Bounty;
   cancel?: () => void;
   refresh: () => Promise<unknown>;
+  prepareEmail: (draft: BountyEmailDraft) => void;
   onSubmitted?: () => void;
 }) {
+  const parsedLoc = parseBountyLocation(source?.region);
   const [title, setTitle] = useState(source?.title ?? '');
   const [url, setUrl] = useState(source?.url ?? '');
-  const [region, setRegion] = useState(source?.region ?? '');
+  const [regionChoice, setRegionChoice] = useState(parsedLoc.regionChoice);
+  const [cityStateChoice, setCityStateChoice] = useState(parsedLoc.cityStateChoice);
+  const [locationReasoning, setLocationReasoning] = useState(parsedLoc.locationReasoning);
   const [prizePool, setPrizePool] = useState(source?.prizePool ?? '');
   const [mission, setMission] = useState(source?.mission ?? '');
   const [note, setNote] = useState(source?.note ?? '');
+  const [liveCheck, setLiveCheck] = useState<{
+    url: string;
+    result: SourceLinkVerificationResult;
+  } | null>(null);
   const pending = useRef<{ content: string; key: string } | null>(null);
   const [startingVersion] = useState(source?.version);
   const [startingStatus] = useState(source?.status);
   const action = useAction();
+  const verification = useAction();
+
+  const formattedRegion = formatBountyLocation(regionChoice, cityStateChoice, locationReasoning);
+  const syncCheck = verifySourceLink(url);
+  const activeCheck = liveCheck && liveCheck.url === url.trim() ? liveCheck.result : syncCheck;
+  const cityStateOptions = getCityStateOptionsForRegion(regionChoice);
+
   const fields = {
     title: title.trim(),
-    url: url.trim(),
-    region: region.trim(),
+    url: activeCheck.normalizedUrl ?? url.trim(),
+    region: formattedRegion,
     prizePool: prizePool.trim(),
     mission: mission.trim(),
     note: note.trim(),
@@ -148,10 +207,24 @@ function SourceForm({
   const changed =
     source && (source.version !== startingVersion || source.status !== startingStatus);
 
+  async function verifyCurrentLink() {
+    const clean = url.trim();
+    if (!isSubmittableSourceLink(verifySourceLink(clean))) {
+      setLiveCheck(null);
+      return;
+    }
+    const checked = await verifySourceLinkLive(clean, {
+      checkIndex: (normalizedUrl) =>
+        api.post<SourceIndexResult>('/bounties/verify-link', { url: normalizedUrl }),
+    });
+    setLiveCheck({ url: clean, result: checked });
+  }
+
   async function saveOrSubmit(submitNow: boolean) {
+    let record: Bounty;
     if (source) {
       try {
-        await api.patch('/bounties/' + source.id, {
+        record = await api.patch<Bounty>('/bounties/' + source.id, {
           ...fields,
           version: startingVersion,
           submit: submitNow,
@@ -164,21 +237,42 @@ function SourceForm({
       const mode = submitNow ? 'submit' : 'draft';
       const content = JSON.stringify({ ...fields, mode });
       if (pending.current?.content !== content) pending.current = { content, key: randomUUID() };
-      await api.post('/bounties', { ...fields, mode, requestKey: pending.current.key });
+      record = await api.post<Bounty>('/bounties', {
+        ...fields,
+        mode,
+        requestKey: pending.current.key,
+      });
       pending.current = null;
       setTitle('');
       setUrl('');
-      setRegion('');
+      setRegionChoice('');
+      setCityStateChoice('');
+      setLocationReasoning('');
       setPrizePool('');
       setMission('');
       setNote('');
+      setLiveCheck(null);
+    }
+    if (submitNow) {
+      prepareEmail(
+        buildBountyEmailDraft(record, { receiptId: record.id, verifiedStatus: activeCheck.status })
+      );
     }
     await refresh();
     onSubmitted?.();
   }
 
+  const locationValid =
+    Boolean(regionChoice) &&
+    Boolean(cityStateChoice) &&
+    (cityStateChoice !== BOUNTY_LOCATION_OTHER_NONE || Boolean(locationReasoning.trim()));
+
   const invalid =
-    Boolean(changed) || !fields.title || !fields.url.startsWith('https://') || !fields.note;
+    Boolean(changed) ||
+    !fields.title ||
+    !isSubmittableSourceLink(activeCheck) ||
+    !locationValid ||
+    !fields.note;
 
   return (
     <>
@@ -191,12 +285,71 @@ function SourceForm({
       <AppInput
         label={source ? 'Revised source HTTPS link' : 'Source HTTPS link'}
         value={url}
-        onChangeText={setUrl}
+        onChangeText={(value) => {
+          setUrl(value);
+          setLiveCheck(null);
+        }}
         autoCapitalize="none"
         keyboardType="url"
         maxLength={2048}
       />
-      <AppInput label="Location / region" value={region} onChangeText={setRegion} maxLength={160} />
+      <View style={actionStyles.row}>
+        <AppButton
+          label="Verify link"
+          size="sm"
+          isLoading={verification.busy}
+          disabled={verification.busy || !isSubmittableSourceLink(syncCheck)}
+          onPress={() => void verification.run(verifyCurrentLink)}
+        />
+        {url.trim().length > 0 ? (
+          <StatusBadge
+            label={activeCheck.badgeLabel}
+            variant={
+              activeCheck.status === 'confirmed'
+                ? 'verified'
+                : isSubmittableSourceLink(activeCheck)
+                  ? 'pending'
+                  : 'failure'
+            }
+          />
+        ) : null}
+      </View>
+      <ActionMessage action={verification} />
+      <ProjectSelectDropdown
+        label="Region"
+        mode="single"
+        options={BOUNTY_REGION_OPTIONS}
+        value={regionChoice}
+        placeholder="Select a region"
+        onChange={(nextRegion) => {
+          setRegionChoice(nextRegion);
+          const allowed = getCityStateOptionsForRegion(nextRegion);
+          if (!allowed.includes(cityStateChoice)) {
+            setCityStateChoice('');
+            setLocationReasoning('');
+          }
+        }}
+      />
+      <ProjectSelectDropdown
+        label="City / state"
+        mode="single"
+        options={cityStateOptions}
+        value={cityStateChoice}
+        disabled={!regionChoice}
+        placeholder={regionChoice ? 'Select city, state, or Other / None' : 'Choose a region first'}
+        onChange={(nextCity) => {
+          setCityStateChoice(nextCity);
+          if (nextCity !== BOUNTY_LOCATION_OTHER_NONE) setLocationReasoning('');
+        }}
+      />
+      {cityStateChoice === BOUNTY_LOCATION_OTHER_NONE ? (
+        <AppInput
+          label="Location reasoning"
+          value={locationReasoning}
+          onChangeText={setLocationReasoning}
+          maxLength={120}
+        />
+      ) : null}
       <AppInput label="Prize pool" value={prizePool} onChangeText={setPrizePool} maxLength={160} />
       <AppButton label="Not published" size="sm" onPress={() => setPrizePool('Not published')} />
       <AppInput label="Mission" value={mission} onChangeText={setMission} maxLength={500} />
@@ -226,15 +379,18 @@ function SourceForm({
           label={
             source
               ? source.status === 'draft'
-                ? 'Submit draft'
+                ? 'Submit For Bounty'
                 : 'Resubmit for review'
-              : 'Submit for review'
+              : 'Submit For Bounty'
           }
           variant="primary"
           isLoading={action.busy}
           disabled={invalid || action.busy}
           onPress={() =>
-            void action.run(() => saveOrSubmit(true), 'Source submitted for staff review.')
+            void action.run(
+              () => saveOrSubmit(true),
+              `Source submitted and email drafted to ${GRANTUM_BOUNTY_EMAIL}.`
+            )
           }
         />
         {cancel && <AppButton label="Cancel revision" onPress={cancel} disabled={action.busy} />}
@@ -344,6 +500,7 @@ export function SettingsPane({
 }) {
   const action = useAction();
   const [name, setName] = useState(member.displayName);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   return (
     <Card>
       <AppText variant="h2">Settings</AppText>
@@ -376,6 +533,45 @@ export function SettingsPane({
             })
           }
         />
+      )}
+      <AppButton
+        label="Export account data"
+        variant="outline"
+        disabled={action.busy}
+        onPress={() =>
+          void action.run(async () => {
+            const payload = await api.exportAccount();
+            await downloadAccountJson(JSON.stringify(payload, null, 2));
+          }, 'Account data export ready.')
+        }
+      />
+      {!confirmDelete ? (
+        <AppButton
+          label="Delete account"
+          variant="outline"
+          disabled={action.busy}
+          onPress={() => setConfirmDelete(true)}
+        />
+      ) : (
+        <View style={actionStyles.row}>
+          <AppButton
+            label="Confirm permanent account deletion"
+            variant="primary"
+            disabled={action.busy}
+            onPress={() =>
+              void action.run(async () => {
+                await api.deleteAccount();
+                await refresh();
+              }, 'Account deleted.')
+            }
+          />
+          <AppButton
+            label="Cancel deletion"
+            variant="ghost"
+            disabled={action.busy}
+            onPress={() => setConfirmDelete(false)}
+          />
+        </View>
       )}
       <ActionMessage action={action} />
     </Card>

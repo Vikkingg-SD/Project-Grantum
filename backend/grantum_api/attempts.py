@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 
 from flask import Blueprint, abort, g
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 
 from .analytics import record
@@ -21,7 +21,17 @@ from .models import (
     VisitedGrant,
     new_id,
 )
-from .requests import account, attempt_access, parse, project_access, require_version, staff
+from .requests import (
+    account,
+    attempt_access,
+    encode_cursor,
+    paginated_response,
+    pagination_args,
+    parse,
+    project_access,
+    require_version,
+    staff,
+)
 
 routes = Blueprint("attempts", __name__)
 EDIT = {"owner", "editor"}
@@ -95,15 +105,30 @@ def invalidate_verified_tasks(attempt_id):
 @routes.get("/attempts")
 def attempts():
     actor = account()
+    limit, cursor = pagination_args(default_limit=100, max_limit=100)
     query = (
         select(Attempt, Opportunity, Membership.role)
         .join(Opportunity, Opportunity.id == Attempt.grant_id)
         .join(Membership, Membership.project_id == Attempt.project_id)
         .where(Membership.account_id == actor.id)
-        .order_by(Attempt.updated_at.desc(), Attempt.id)
-        .limit(100)
     )
-    return [attempt_view(attempt, grant, role) for attempt, grant, role in g.db.execute(query)]
+    if cursor is not None:
+        if len(cursor) != 2 or not all(isinstance(part, str) for part in cursor):
+            abort(422, "Invalid pagination cursor.")
+        try:
+            cursor_dt = datetime.fromisoformat(cursor[0])
+        except ValueError:
+            abort(422, "Invalid pagination cursor.")
+        query = query.where(tuple_(Attempt.updated_at, Attempt.id) < (cursor_dt, cursor[1]))
+    rows = g.db.execute(
+        query.order_by(Attempt.updated_at.desc(), Attempt.id.desc()).limit(limit + 1)
+    ).all()
+    payload = [attempt_view(attempt, grant, role) for attempt, grant, role in rows]
+    return paginated_response(
+        payload,
+        limit,
+        lambda item: encode_cursor(item["updatedAt"], item["id"]),
+    )
 
 
 @routes.post("/attempts")

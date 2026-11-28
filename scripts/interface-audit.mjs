@@ -293,6 +293,12 @@ export async function auditInterfaces(browser, origin, runtime) {
           await expect(
             page.getByText(/Interactive eligibility preflight|Pre-flight interview/)
           ).toHaveCount(0);
+          await expect(page.getByTestId('grant-overview-panel')).toBeVisible();
+          await page
+            .getByTestId('grant-detail-tablist')
+            .getByRole('button', { name: 'Compare project', exact: true })
+            .click();
+          await expect(page.getByTestId('grant-compare-panel')).toBeVisible();
           await page.screenshot({ path: path.join(output, `${width}-grant-detail.png`) });
           await button('Open Project Profile Dossier to Address Gaps').click();
           await expect(page).toHaveURL(`${origin}/project-profile`);
@@ -317,13 +323,13 @@ export async function auditInterfaces(browser, origin, runtime) {
           await goto('/discover');
           await button('Bounty Hunt').click();
           await expect(page.getByRole('dialog')).toBeVisible();
-          await button('Submit for Bounty Hunt').click();
+          await button('Submit For Bounty').click();
           await expect(
             page.getByRole('textbox', { name: 'Source title (required)', exact: true })
           ).toHaveAttribute('aria-invalid', 'true');
           await expect(
-            page.getByRole('textbox', { name: 'Location / region (required)', exact: true })
-          ).toHaveAttribute('aria-invalid', 'true');
+            page.getByText('Select a region from the menu.', { exact: true })
+          ).toBeVisible();
           await button('Cancel').click();
           await expect(page.getByRole('dialog')).toHaveCount(0);
           const history = page.getByRole('button', { name: /^Your saved sources/ });

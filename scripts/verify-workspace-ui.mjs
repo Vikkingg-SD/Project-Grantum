@@ -238,11 +238,14 @@ try {
       await expect(firstSupport).toBeVisible();
       await firstSupport.getByRole('button', { name: 'Not now', exact: true }).click();
       await expect(firstSupport).toHaveCount(0);
-      await expect(page.getByRole('button', { name: /^Profile 92% done/ })).toBeVisible();
+      await expect(page.getByText(/^Profile \d+% done$/)).toHaveCount(0);
       await expect(page.getByRole('button', { name: /^Project:/ })).toHaveCount(0);
       await expect(page.getByRole('button', { name: /^My Works \(/ })).toHaveCount(0);
-      await page.getByRole('button', { name: /^Profile 92% done/ }).click();
-      await expect(page).toHaveURL(/project-profile$/);
+      await page.getByRole('button', { name: 'Show all', exact: true }).click();
+      await expect(page).toHaveURL(/discovery-studio$/);
+      await page.getByRole('button', { name: 'Help me apply', exact: true }).first().click();
+      await expect(page).toHaveURL(/grants\/1\/drafting/);
+      await page.goto(`${origin}/project-profile`);
       await page.getByRole('button', { name: /^Fix Project lead/ }).click();
       const lead = page.getByRole('textbox', {
         name: 'Project lead',
@@ -297,7 +300,7 @@ try {
       await expect(supportDialog).toBeVisible();
       await supportDialog.getByRole('button', { name: 'Remind me in 3 days', exact: true }).click();
       await expect(supportDialog).toHaveCount(0);
-      await expect(page.getByRole('button', { name: /^Profile 100% done/ })).toBeVisible();
+      await expect(page.getByTestId('dashboard-active-application-badge')).toBeVisible();
       await expect(page.getByRole('button', { name: /^Project:/ })).toHaveCount(0);
       await expect(page.getByRole('button', { name: /^My Works \(/ })).toHaveCount(0);
       await page.getByRole('button', { name: 'Switch project / application', exact: true }).click();
@@ -328,7 +331,7 @@ try {
       await page.reload();
       await expect(supportDialog).toHaveCount(0);
       await page.goto(`${origin}/discover`);
-      await expect(page.getByRole('button', { name: /^Project Profile 100% Done/ })).toBeVisible();
+      await expect(page.getByTestId('discovery-active-application-badge')).toBeVisible();
       findings.push({
         name: 'missing-field focus, saved readiness, shared badges and revision persistence',
         width,
@@ -560,12 +563,19 @@ try {
       }
       await page.goto(`${origin}/discover`);
       await expect(
-        page
-          .getByRole('button', { name: '94% match. Open profile comparison', exact: true })
-          .first()
+        page.getByRole('button', { name: /^\d+% match\. Compare project$/ }).first()
       ).toBeVisible();
       await expect(page.getByText(/^\d+% catalog score$/)).toHaveCount(0);
       await page.getByRole('button', { name: 'View details', exact: true }).first().click();
+      await expect(page.getByTestId('grant-overview-panel')).toBeVisible();
+      await expect(page.getByText('Eligibility review', { exact: true })).toHaveCount(0);
+      await page
+        .getByTestId('grant-detail-tablist')
+        .getByRole('button', { name: 'Compare project', exact: true })
+        .click();
+      await expect(page.getByTestId('grant-compare-panel')).toBeVisible();
+      await expect(page.getByText('>>> vs. your project', { exact: true }).first()).toBeVisible();
+      await expect(page.getByText('Eligibility review', { exact: true })).toBeVisible();
       await expect(
         page.getByText(
           /Field comparison only; evidence and official eligibility have not been verified/

@@ -1,9 +1,9 @@
-import ipaddress
 from typing import Annotated, Literal
-from urllib.parse import urlsplit
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+
+from .link_verifier import normalize_and_validate_public_url
 
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 Line = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
@@ -115,6 +115,10 @@ class WorkTransition(Payload):
     reference: Line | None = None
 
 
+class LinkVerifyPayload(Payload):
+    url: str = Field(min_length=1, max_length=2048)
+
+
 class BountyDetails(Payload):
     title: Title
     url: str = Field(min_length=1, max_length=2048)
@@ -126,30 +130,10 @@ class BountyDetails(Payload):
     @field_validator("url")
     @classmethod
     def validate_web_url(cls, value):
-        url = urlsplit(value)
-        host = (url.hostname or "").lower().rstrip(".")
-        reserved_tlds = {"invalid", "test", "localhost", "local", "internal", "onion", "arpa"}
-        is_ip = False
-        if host:
-            try:
-                ipaddress.ip_address(host)
-                is_ip = True
-            except ValueError:
-                pass
-        if (
-            url.scheme != "https"
-            or not host
-            or is_ip
-            or host == "localhost"
-            or "." not in host
-            or host.rsplit(".", 1)[-1] in reserved_tlds
-            or url.username
-            or url.password
-            or url.port not in (None, 443)
-            or any(ch.isspace() or ch == "\\" for ch in value)
-        ):
-            raise ValueError("Enter a public HTTPS source link.")
-        return value
+        normalized, err = normalize_and_validate_public_url(value)
+        if not normalized:
+            raise ValueError(err or "Enter a public HTTPS source link.")
+        return normalized
 
 
 class BountyPayload(BountyDetails):

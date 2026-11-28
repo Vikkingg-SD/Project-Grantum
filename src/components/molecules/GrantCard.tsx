@@ -18,7 +18,9 @@ import type { Grant } from '@/types/grant';
 
 export interface GrantCardProps {
   grant: Grant;
+  matchScore?: number | null;
   onSelect: (grant: Grant) => void;
+  onCompare?: (grant: Grant) => void;
   onApply: (grant: Grant) => void;
   activeFilters?: GrantFilters;
   saved?: boolean;
@@ -27,7 +29,9 @@ export interface GrantCardProps {
 
 export const GrantCard = memo(function GrantCard({
   grant,
+  matchScore,
   onSelect,
+  onCompare,
   onApply,
   activeFilters,
   saved = false,
@@ -37,6 +41,8 @@ export const GrantCard = memo(function GrantCard({
   const theme = PALETTE[mode];
   const { effectiveWidth: width } = useLayoutMetrics();
   const facetTags = extractGrantTags(grant);
+  const resolvedScore = matchScore === undefined ? grant.matchPct : matchScore;
+  const hasComputedMatch = resolvedScore !== null && Number.isFinite(resolvedScore);
 
   return (
     <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
@@ -66,10 +72,14 @@ export const GrantCard = memo(function GrantCard({
             />
           ) : null}
           <PressableBadge
-            label={GRANT_CARD_COPY.matchLabel(grant.matchPct)}
-            variant={matchTier(grant.matchPct)}
-            actionLabel="Open profile comparison"
-            onPress={() => onSelect(grant)}
+            label={
+              hasComputedMatch
+                ? GRANT_CARD_COPY.matchLabel(resolvedScore)
+                : 'Complete profile to match'
+            }
+            variant={hasComputedMatch ? matchTier(resolvedScore) : 'neutral'}
+            actionLabel="Compare project"
+            onPress={() => (onCompare ?? onSelect)(grant)}
           />
         </View>
       </View>

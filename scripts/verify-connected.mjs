@@ -248,6 +248,7 @@ async function capture(page, name) {
 
 async function createAttempt(page, title) {
   await choose(page, 'Discovery');
+  await button(page, 'Connected verification project').first().click();
   await page.getByRole('button', { name: 'View opportunity details', exact: true }).first().click();
   await page.getByLabel('Attempt name', { exact: true }).fill(title);
   await button(page, 'Start application attempt').click();
@@ -346,6 +347,23 @@ try {
   checks.push('Project profile revision history and historical restore');
 
   await choose(page, 'Discovery');
+  await expect(button(page, /Continue chosen application/)).toHaveCount(0);
+  await expect(page.getByText('Choose a project to match', { exact: true }).first()).toBeVisible();
+  await button(page, 'Connected verification project').click();
+  await expect(page.getByText('Complete profile to match', { exact: true }).first()).toBeVisible();
+  await button(page, 'Compare project').first().click();
+  const comparison = page.getByTestId('modal-sheet');
+  await expect(comparison.getByText('>>> vs. your project', { exact: true }).first()).toBeVisible();
+  await expect(comparison.getByText('Eligibility review', { exact: true })).toBeVisible();
+  await capture(page, 'connected-comparison-1440.png');
+  const desktopViewport = page.viewportSize();
+  await page.setViewportSize({ width: 320, height: 812 });
+  const bounds = await comparison.boundingBox();
+  assert(bounds && bounds.x >= 0 && bounds.x + bounds.width <= 320, 'Comparison fits 320px');
+  await capture(page, 'connected-comparison-320.png');
+  await comparison.getByText('Eligibility review', { exact: true }).scrollIntoViewIfNeeded();
+  await button(comparison, 'Close').click();
+  await page.setViewportSize(desktopViewport);
   await button(page, 'Save Community Water Access').click();
   await button(page, 'Saved').click();
   await expect(page.getByRole('heading', { name: 'Community Water Access' }).last()).toBeVisible();
@@ -372,6 +390,20 @@ try {
   }
   await button(page, 'Save application draft').click();
   await expect(page.getByText('100% of required sections complete', { exact: true })).toBeVisible();
+  const chosenAttemptId = new URL(page.url()).searchParams.get('attemptId');
+  assert(chosenAttemptId, 'Selected application has an attempt route');
+  const chosenAttempt = await requestApi('/attempts/' + chosenAttemptId, account.token);
+  await choose(page, 'Discovery');
+  await expect(
+    page.getByText(chosenAttempt.grantTitle + ' · 100% done', { exact: true })
+  ).toBeVisible();
+  await capture(page, 'connected-active-progress-1440.png');
+  await button(page, /Continue chosen application/).click();
+  await expect(page).toHaveURL(
+    (url) =>
+      url.searchParams.get('view') === 'Application' &&
+      url.searchParams.get('attemptId') === chosenAttemptId
+  );
   await choose(page, 'Form Templates');
   await button(page, 'Pitch deck').click();
   await button(page, 'Save template changes').click();
@@ -423,7 +455,10 @@ try {
   await page
     .getByLabel('Source HTTPS link', { exact: true })
     .fill('https://example.org/draft-only');
-  await page.getByLabel('Location / region', { exact: true }).fill('Central Asia');
+  await button(page, 'Region: Select a region').click();
+  await button(page, 'Central Asia').click();
+  await button(page, 'City / state: Select city, state, or Other / None').click();
+  await button(page, 'Central Asia — Regional program').click();
   await button(page, 'Not published').click();
   await page
     .getByLabel('Why this source belongs in Grantum', { exact: true })
@@ -434,12 +469,32 @@ try {
   await expect(page.getByRole('heading', { name: 'Draft regional source' })).toHaveCount(0);
 
   await page.getByLabel('Source title', { exact: true }).fill('New public funding source');
-  await page.getByLabel('Source HTTPS link', { exact: true }).fill('https://example.org/grants');
+  await page.getByLabel('Source HTTPS link', { exact: true }).fill('https://techcrunch.com');
+  await expect(
+    page.getByText('Correct format, unconfirmed | medium priority', { exact: true })
+  ).toBeVisible();
+  const verification = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === '/api/v1/bounties/verify-link'
+  );
+  await button(page, 'Verify link').click();
+  const verificationResponse = await verification;
+  assert(verificationResponse.ok(), 'Connected verification uses the authenticated API');
+  await expect(button(page, 'Verify link')).toBeEnabled();
+  await button(page, 'Region: Select a region').click();
+  await button(page, 'Global').click();
+  await button(page, 'City / state: Select city, state, or Other / None').click();
+  await button(page, 'Worldwide — No geographic restriction').click();
   await page
     .getByLabel('Why this source belongs in Grantum', { exact: true })
     .fill('Public program notice with applicant criteria.');
-  await button(page, 'Submit for review').click();
+  await button(page, 'Submit For Bounty').click();
   await expect(page.getByText('Status · pending', { exact: true })).toBeVisible();
+  await expect(
+    page.getByText('Drafted email to grantumoff@gmail.com (#medium-priority)', { exact: true })
+  ).toBeVisible();
+  const newEmail = page.getByRole('link', { name: 'Open drafted email to grantumoff@gmail.com' });
+  await expect(newEmail).toHaveAttribute('href', /^mailto:grantumoff@gmail\.com\?/);
+  assert(decodeURIComponent(await newEmail.getAttribute('href')).includes('Receipt ID: '));
   const staff = await staffFixture(projectPython);
   const submissions = await requestApi('/bounties', account.token);
   const source = submissions.find((entry) => entry.title === 'New public funding source');
@@ -458,6 +513,7 @@ try {
     .getByLabel('Revised source HTTPS link', { exact: true })
     .fill('https://example.org/grants/current');
   await button(page, 'Resubmit for review').click();
+  await expect(newEmail).toHaveAttribute('href', /%23higher-priority/);
   await expect(page.getByText('Status · pending', { exact: true })).toBeVisible();
   const queue = await requestApi('/staff/bounties', staff.token);
   assert.equal(

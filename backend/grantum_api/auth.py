@@ -12,6 +12,7 @@ from .config import Settings
 class Identity:
     subject: str
     name: str
+    authenticated_at: int = 0
 
 
 class EmulatorCredential(credentials.Base):
@@ -21,17 +22,19 @@ class EmulatorCredential(credentials.Base):
         return AnonymousCredentials()
 
 
-def firebase_verifier(settings: Settings) -> Callable[[str], Identity]:
+def firebase_app_for(settings: Settings):
     name = "grantum-" + settings.firebase_project
     try:
-        firebase_app = firebase_admin.get_app(name)
+        return firebase_admin.get_app(name)
     except ValueError:
-        firebase_app = firebase_admin.initialize_app(
+        return firebase_admin.initialize_app(
             EmulatorCredential() if settings.local else credentials.ApplicationDefault(),
             {"projectId": settings.firebase_project},
             name=name,
         )
 
+
+def firebase_verifier(firebase_app) -> Callable[[str], Identity]:
     def verify(token: str) -> Identity:
         try:
             claims = auth.verify_id_token(token, app=firebase_app, check_revoked=True)
@@ -40,6 +43,7 @@ def firebase_verifier(settings: Settings) -> Callable[[str], Identity]:
             auth.ExpiredIdTokenError,
             auth.RevokedIdTokenError,
             auth.UserDisabledError,
+            auth.UserNotFoundError,
             ValueError,
         ):
             abort(401, "Sign in again to continue.")
@@ -49,7 +53,12 @@ def firebase_verifier(settings: Settings) -> Callable[[str], Identity]:
         if not isinstance(subject, str) or not 1 <= len(subject) <= 128:
             abort(401, "The session is invalid.")
         display_name = claims.get("name")
-        return Identity(subject, str(display_name or "Grantum member")[:120])
+        authenticated_at = claims.get("auth_time")
+        return Identity(
+            subject,
+            str(display_name or "Grantum member")[:120],
+            authenticated_at if type(authenticated_at) is int else 0,
+        )
 
     return verify
 

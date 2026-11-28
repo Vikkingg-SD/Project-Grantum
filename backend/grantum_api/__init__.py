@@ -1,14 +1,16 @@
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from flask import Flask, abort, g, jsonify, request
+from flask import Flask, abort, current_app, g, jsonify, request
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 from werkzeug.exceptions import HTTPException
+from werkzeug.middleware.proxy_fix import ProxyFix
 
-from .auth import firebase_verifier
+from .auth import firebase_app_for, firebase_verifier
 from .config import Settings
+from .rate_limit import SlidingWindowLimiter
 
 EXPECTED_SCHEMA_REVISION = "0008"
 
@@ -18,6 +20,13 @@ def create_app(settings=None, *, test_verifier=None):
     if test_verifier is not None and not settings.local:
         raise RuntimeError("Test identities require the isolated local configuration.")
     app = Flask(__name__)
+    if settings.trusted_proxies > 0:
+        app.wsgi_app = ProxyFix(
+            app.wsgi_app,
+            x_for=settings.trusted_proxies,
+            x_proto=settings.trusted_proxies,
+            x_host=settings.trusted_proxies,
+        )
     app.config.update(
         MAX_CONTENT_LENGTH=600_000,
         MAX_FORM_MEMORY_SIZE=100_000,
@@ -29,15 +38,23 @@ def create_app(settings=None, *, test_verifier=None):
         pool_size=4,
         max_overflow=2,
         pool_timeout=5,
-        connect_args={"connect_timeout": 5},
+        connect_args={
+            "connect_timeout": 5,
+            "options": "-c statement_timeout=10000 -c lock_timeout=5000 -c idle_in_transaction_session_timeout=15000",
+        },
     )
     sessions = sessionmaker(engine, expire_on_commit=False)
     app.extensions["grantum_engine"] = engine
-    app.extensions["grantum_verifier"] = test_verifier or firebase_verifier(settings)
+    firebase_app = None if test_verifier else firebase_app_for(settings)
+    app.extensions["grantum_firebase_app"] = firebase_app
+    app.extensions["grantum_verifier"] = test_verifier or firebase_verifier(firebase_app)
+    app.extensions["grantum_limiter"] = SlidingWindowLimiter(settings.rate_limit_per_minute)
 
     @app.before_request
     def open_request():
         g.request_id = uuid4().hex
+        if request.method != "OPTIONS" and request.path != "/healthz":
+            enforce_rate_limit(f"ip:{request.remote_addr or 'unknown'}")
         g.db = sessions()
 
     @app.after_request
@@ -58,6 +75,9 @@ def create_app(settings=None, *, test_verifier=None):
             response.headers["Access-Control-Allow-Origin"] = origin
             response.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
             response.headers["Access-Control-Allow-Methods"] = "GET, POST, PATCH, DELETE, OPTIONS"
+            response.headers["Access-Control-Expose-Headers"] = (
+                "X-Request-Id, X-Next-Cursor, Retry-After"
+            )
             response.vary.add("Origin")
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -65,6 +85,10 @@ def create_app(settings=None, *, test_verifier=None):
         response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Request-Id"] = g.get("request_id", "")
+        if not settings.local or request.is_secure:
+            response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
+        if response.status_code == 429 and getattr(g, "rate_limit_retry_after", None):
+            response.headers["Retry-After"] = str(g.rate_limit_retry_after)
         return response
 
     @app.teardown_request
@@ -108,6 +132,10 @@ def create_app(settings=None, *, test_verifier=None):
             "exportNarrative": True,
             "savedGrants": True,
             "visitedGrants": True,
+            "bountyLinkVerifier": True,
+            "accountExport": True,
+            "accountDeletion": True,
+            "cursorPagination": True,
         }
 
     from .attempts import routes as attempt_routes
@@ -117,6 +145,13 @@ def create_app(settings=None, *, test_verifier=None):
     for blueprint in [project_routes, attempt_routes, service_routes]:
         app.register_blueprint(blueprint, url_prefix="/api/v1")
     return app
+
+
+def enforce_rate_limit(key):
+    allowed, retry_after = current_app.extensions["grantum_limiter"].check(key)
+    if not allowed:
+        g.rate_limit_retry_after = retry_after
+        abort(429, "Too many requests. Wait before trying again.")
 
 
 def error(status, message):

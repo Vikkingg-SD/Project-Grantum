@@ -503,3 +503,161 @@ def test_given_fresh_account_when_saving_visiting_and_progressing_then_dashboard
         for row in api(app, "GET", "/dashboard/summary", first).json["pipeline"]
     }
     assert final_counts["Ready"] == 1 and final_counts["Awarded"] == 1
+
+
+def test_given_bounty_link_verifier_when_checking_public_vs_private_urls_then_ssrf_blocked_and_priority_tagged(
+    app, identities
+):
+    from grantum_api.link_verifier import verify_public_source_url
+
+    author, _ = identities
+    onboarding(app, author)
+
+    blocked = api(app, "POST", "/bounties/verify-link", author, {"url": "https://127.0.0.1/admin"})
+    assert blocked.status_code == 200
+    assert blocked.json["status"] == "blocked" and blocked.json["confirmed"] is False
+
+    class IndexResponse:
+        status_code = 200
+
+        def __init__(self, available):
+            self.available = available
+
+        def json(self):
+            return {"archived_snapshots": {"closest": {"available": self.available}}}
+
+    def lookup_index(url, *, params, allow_redirects, timeout):
+        assert url == "https://archive.org/wayback/available"
+        assert not allow_redirects and timeout > 0
+        return IndexResponse(params["url"] == "https://techcrunch.com/2026/grants-call")
+
+    deep_confirmed = verify_public_source_url(
+        "https://techcrunch.com/2026/grants-call",
+        fetcher=lookup_index,
+    )
+    assert deep_confirmed["confirmed"] is True
+    assert deep_confirmed["priorityTag"] == "#higher-priority"
+
+    unconfirmed = verify_public_source_url(
+        "https://anything-bs.org",
+        fetcher=lookup_index,
+    )
+    assert unconfirmed["confirmed"] is False
+    assert unconfirmed["badgeLabel"] == "Correct format, unconfirmed | medium priority"
+    assert verify_public_source_url("https://example.org:bad")["status"] == "blocked"
+
+
+def test_given_project_match_cursor_pagination_and_cyrillic_pdf_when_requested_then_headers_and_unicode_work(
+    app, identities
+):
+    owner, _ = identities
+    onboarding(app, owner)
+    proj = project(app, owner, "Water Telemetry")
+    incomplete_detail = api(app, "GET", f"/grants/1?projectId={proj['id']}", owner)
+    assert incomplete_detail.status_code == 200
+    assert incomplete_detail.json["profileComplete"] is False
+    assert incomplete_detail.json["matchPct"] == 0
+    assert incomplete_detail.json["comparison"]["computedScore"] is None
+
+    api(
+        app,
+        "PATCH",
+        f"/projects/{proj['id']}",
+        owner,
+        {
+            "version": 1,
+            "name": "Climate Resilience Telemetry",
+            "description": "Deploy flood-resilient infrastructure across 12 municipalities with sensor networks.",
+            "region": "Global",
+            "legalEntity": "C-Corp",
+            "archived": False,
+        },
+    )
+    complete_detail = api(app, "GET", f"/grants/1?projectId={proj['id']}", owner)
+    assert complete_detail.status_code == 200
+    assert complete_detail.json["profileComplete"] is True
+    assert complete_detail.json["matchPct"] > 0
+    unselected_detail = api(app, "GET", "/grants/1", owner)
+    assert unselected_detail.json["comparison"]["computedScore"] is None
+
+    page1 = api(app, "GET", "/grants?limit=1", owner)
+    assert page1.status_code == 200 and len(page1.json) == 1
+    next_cursor = page1.headers.get("X-Next-Cursor")
+    assert next_cursor
+    page2 = api(app, "GET", f"/grants?limit=1&cursor={next_cursor}", owner)
+    assert page2.status_code == 200 and len(page2.json) == 1
+    assert page2.json[0]["id"] != page1.json[0]["id"]
+
+    rec = attempt(app, owner, proj["id"], "Заявка по водной инфраструктуре")
+    saved = api(
+        app,
+        "PATCH",
+        f"/attempts/{rec['id']}",
+        owner,
+        {
+            "version": rec["version"],
+            "title": "Заявка по водной инфраструктуре",
+            "sections": [
+                {**sec, "text": "Мониторинг и телеметрия водных ресурсов в Казахстане."}
+                for sec in rec["sections"]
+            ],
+            "budget": [{"name": "Оборудование", "amountMinor": 250000, "currency": "KZT"}],
+        },
+    ).json
+    api(app, "POST", f"/attempts/{rec['id']}/audits", owner, {"version": saved["version"]})
+    pdf_resp = api(
+        app,
+        "POST",
+        f"/attempts/{rec['id']}/export",
+        owner,
+        {"version": saved["version"], "format": "pdf"},
+    )
+    assert pdf_resp.status_code == 200
+    assert b64decode(pdf_resp.json["base64"]).startswith(b"%PDF-")
+
+
+def test_given_account_export_deletion_and_rate_limit_when_executed_then_gdpr_and_429_enforced(
+    app, identities
+):
+    from grantum_api.rate_limit import SlidingWindowLimiter
+
+    owner, peer = identities
+    onboarding(app, owner)
+    peer_account = onboarding(app, peer)
+    solo_proj = project(app, owner, "Solo Project")
+    shared_proj = project(app, owner, "Shared Project")
+    api(
+        app,
+        "POST",
+        f"/projects/{shared_proj['id']}/members",
+        owner,
+        {"accountId": peer_account["id"], "role": "editor"},
+    )
+    attempt(app, owner, solo_proj["id"], "Solo Attempt")
+    attempt(app, owner, shared_proj["id"], "Shared Attempt")
+
+    exported = api(app, "GET", "/auth/me/export", owner)
+    assert exported.status_code == 200
+    assert len(exported.json["projects"]) == 2
+    assert len(exported.json["attempts"]) == 2
+
+    deleted = api(app, "DELETE", "/auth/me", owner)
+    assert deleted.status_code == 200
+    assert deleted.json["deleted"] is True
+    assert deleted.json["deletedSoloProjects"] == 1
+    assert deleted.json["reassignedSharedProjects"] == 1
+    assert api(app, "GET", "/auth/me", owner).status_code == 401
+    peer_projects = api(app, "GET", "/projects", peer).json
+    assert len(peer_projects) == 1 and peer_projects[0]["role"] == "owner"
+
+    limiter = app.extensions["grantum_limiter"]
+    strict = SlidingWindowLimiter(2, window_seconds=60)
+    app.extensions["grantum_limiter"] = strict
+    try:
+        assert api(app, "GET", "/auth/me", peer).status_code == 200
+        assert api(app, "GET", "/auth/me", peer).status_code == 200
+        limited = api(app, "GET", "/auth/me", peer)
+        assert limited.status_code == 429
+        assert int(limited.headers["Retry-After"]) >= 1
+    finally:
+        app.extensions["grantum_limiter"] = limiter
