@@ -1,6 +1,5 @@
 import ipaddress
 import re
-import socket
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -38,14 +37,7 @@ REDIRECT_PARAM_NAMES = (
     "returnUrl",
     "continue",
 )
-PARKING_MARKERS = (
-    "domain is for sale",
-    "buy this domain",
-    "domain parked",
-    "sedoparking",
-    "hugedomains",
-    "afternic.com",
-)
+PUBLIC_INDEX_URL = "https://archive.org/wayback/available"
 
 
 def is_valid_public_hostname(host: str) -> bool:
@@ -89,14 +81,18 @@ def normalize_and_validate_public_url(value: str, depth: int = 0) -> tuple[str |
         or any(ch.isspace() or ch == "\\" or ord(ch) < 32 for ch in trimmed)
     ):
         return None, "Enter a full HTTPS source URL without sign-in details."
-    parsed = urlsplit(trimmed)
-    host = (parsed.hostname or "").lower().rstrip(".")
+    try:
+        parsed = urlsplit(trimmed)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        port = parsed.port
+    except ValueError:
+        return None, "Enter a full HTTPS source URL without sign-in details."
     if (
         parsed.scheme != "https"
         or not host
         or parsed.username
         or parsed.password
-        or parsed.port not in (None, 443)
+        or port not in (None, 443)
     ):
         return None, "Enter a full HTTPS source URL without sign-in details."
     if not is_valid_public_hostname(host) or is_unconfirmed_domain(host):
@@ -121,29 +117,10 @@ def normalize_and_validate_public_url(value: str, depth: int = 0) -> tuple[str |
     return normalized, None
 
 
-def _all_resolved_ips_global(host: str) -> bool:
-    try:
-        infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
-    except OSError:
-        return False
-    if not infos:
-        return False
-    for info in infos:
-        raw_ip = info[4][0].split("%", 1)[0]
-        try:
-            addr = ipaddress.ip_address(raw_ip)
-        except ValueError:
-            return False
-        if not addr.is_global:
-            return False
-    return True
-
-
 def verify_public_source_url(
     url: str,
     *,
     fetcher: Callable[..., Any] | None = None,
-    ip_checker: Callable[[str], bool] | None = None,
 ) -> dict[str, Any]:
     normalized, error = normalize_and_validate_public_url(url)
     if not normalized:
@@ -158,74 +135,21 @@ def verify_public_source_url(
         }
 
     priority, priority_tag = classify_url_priority(normalized)
-    check_ip = ip_checker or _all_resolved_ips_global
-    host = (urlsplit(normalized).hostname or "").lower().rstrip(".")
-    if not check_ip(host):
-        return {
-            "status": "unconfirmed",
-            "confirmed": False,
-            "normalizedUrl": normalized,
-            "priority": priority,
-            "priorityTag": priority_tag,
-            "badgeLabel": f"Correct format, unconfirmed | {priority} priority",
-            "message": f"Correct format, unconfirmed | {priority} priority. Could not confirm public IP/index.",
-        }
-
-    request_fn = fetcher or requests.get
-    current = normalized
     confirmed = False
-    for _ in range(4):
-        try:
-            resp = request_fn(
-                current,
-                timeout=3.5,
-                allow_redirects=False,
-                stream=True,
-                headers={"User-Agent": "GrantumSourceVerifier/1.0"},
-            )
-        except (requests.RequestException, OSError, ValueError):
-            break
-        status_code = getattr(resp, "status_code", 0)
-        if status_code in {301, 302, 303, 307, 308}:
-            location = (getattr(resp, "headers", {}) or {}).get("Location", "").strip()
-            if not location:
-                break
-            next_url, _err = normalize_and_validate_public_url(location)
-            if not next_url:
-                break
-            next_host = (urlsplit(next_url).hostname or "").lower().rstrip(".")
-            if not check_ip(next_host):
-                break
-            current = next_url
-            continue
-        if 200 <= status_code < 400:
-            sample = ""
-            try:
-                content = getattr(resp, "content", None)
-                if isinstance(content, (bytes, bytearray)):
-                    sample = content[:16384].decode("utf-8", errors="ignore").lower()
-                elif hasattr(resp, "text"):
-                    sample = str(resp.text)[:16384].lower()
-            except (TypeError, ValueError, UnicodeDecodeError):
-                sample = ""
-            if not any(marker in sample for marker in PARKING_MARKERS):
-                confirmed = True
-        break
-
-    if not confirmed:
-        try:
-            wb = request_fn(
-                f"https://archive.org/wayback/available?url={normalized}",
-                timeout=3.0,
-                allow_redirects=False,
-            )
-            if getattr(wb, "status_code", 0) == 200:
-                data = wb.json()
-                closest = (data.get("archived_snapshots") or {}).get("closest") or {}
-                if closest.get("available") is True:
-                    confirmed = True
-        except (requests.RequestException, OSError, ValueError):
-            confirmed = False
+    request_index = fetcher or requests.get
+    # Treat the submitted URL as lookup data. The API only connects to the index.
+    try:
+        result = request_index(
+            PUBLIC_INDEX_URL,
+            params={"url": normalized},
+            timeout=3.0,
+            allow_redirects=False,
+        )
+        if result.status_code == 200:
+            closest = (result.json().get("archived_snapshots") or {}).get("closest") or {}
+            confirmed = closest.get("available") is True
+    except (requests.RequestException, OSError, ValueError, AttributeError):
+        pass
 
     if confirmed:
         return {

@@ -20,15 +20,18 @@ import {
   verifySourceLink,
   verifySourceLinkLive,
   type BountyEmailDraft,
+  type SourceIndexResult,
   type SourceLinkVerificationResult,
 } from '@/utils/sourceSuggestions';
 import { actionStyles, ActionMessage, Card, QueryMessage, useAction } from './ui';
 import type { Bounty, BountyStatus, ConnectedClient, Notice, Session } from './api';
+import { downloadAccountJson } from './download';
 
 type Props = { api: ConnectedClient; scope: readonly string[] };
 
 export function BountyPane({ api, scope, staff = false }: Props & { staff?: boolean }) {
   const [revising, setRevising] = useState<string>();
+  const [emailDraft, setEmailDraft] = useState<BountyEmailDraft | null>(null);
   const action = useAction();
   const path = staff ? '/staff/bounties' : '/bounties';
   const query = useQuery({
@@ -37,14 +40,36 @@ export function BountyPane({ api, scope, staff = false }: Props & { staff?: bool
     refetchOnMount: 'always',
     refetchOnWindowFocus: 'always',
   });
+
+  function prepareEmail(draft: BountyEmailDraft) {
+    setEmailDraft(draft);
+    if (Platform.OS !== 'web') void Linking.openURL(draft.mailtoUrl).catch(() => undefined);
+  }
+
   return (
     <View style={actionStyles.block}>
       <AppText variant="h2">{staff ? 'Source moderation' : 'Bounty Hunt'}</AppText>
       {!staff && (
         <Card>
           <AppText variant="h3">Suggest a funding source</AppText>
-          <SourceForm api={api} refresh={() => query.refetch()} />
+          <SourceForm api={api} refresh={() => query.refetch()} prepareEmail={prepareEmail} />
         </Card>
+      )}
+      {emailDraft && (
+        <Pressable
+          accessibilityRole="link"
+          accessibilityLabel={`Open drafted email to ${emailDraft.to}`}
+          {...(Platform.OS === 'web' ? ({ href: emailDraft.mailtoUrl } as object) : {})}
+          onPress={
+            Platform.OS === 'web'
+              ? undefined
+              : () => void Linking.openURL(emailDraft.mailtoUrl).catch(() => undefined)
+          }
+        >
+          <AppText color="primary">
+            Drafted email to {emailDraft.to} ({emailDraft.priorityTag})
+          </AppText>
+        </Pressable>
       )}
       <QueryMessage
         pending={query.isPending}
@@ -82,6 +107,7 @@ export function BountyPane({ api, scope, staff = false }: Props & { staff?: bool
               source={record}
               cancel={() => setRevising(undefined)}
               refresh={() => query.refetch()}
+              prepareEmail={prepareEmail}
               onSubmitted={() => setRevising(undefined)}
             />
           ) : record.status === 'draft' ? (
@@ -93,7 +119,7 @@ export function BountyPane({ api, scope, staff = false }: Props & { staff?: bool
                 disabled={action.busy}
                 onPress={() =>
                   void action.run(async () => {
-                    await api.patch('/bounties/' + record.id, {
+                    const updated = await api.patch<Bounty>('/bounties/' + record.id, {
                       title: record.title,
                       url: record.url,
                       note: record.note,
@@ -103,8 +129,9 @@ export function BountyPane({ api, scope, staff = false }: Props & { staff?: bool
                       version: record.version,
                       submit: true,
                     });
+                    prepareEmail(buildBountyEmailDraft(updated, { receiptId: updated.id }));
                     await query.refetch();
-                  }, 'Draft submitted for staff review.')
+                  }, 'Draft queued for staff review.')
                 }
               />
               <AppButton
@@ -135,12 +162,14 @@ function SourceForm({
   source,
   cancel,
   refresh,
+  prepareEmail,
   onSubmitted,
 }: {
   api: ConnectedClient;
   source?: Bounty;
   cancel?: () => void;
   refresh: () => Promise<unknown>;
+  prepareEmail: (draft: BountyEmailDraft) => void;
   onSubmitted?: () => void;
 }) {
   const parsedLoc = parseBountyLocation(source?.region);
@@ -152,16 +181,15 @@ function SourceForm({
   const [prizePool, setPrizePool] = useState(source?.prizePool ?? '');
   const [mission, setMission] = useState(source?.mission ?? '');
   const [note, setNote] = useState(source?.note ?? '');
-  const [verifying, setVerifying] = useState(false);
   const [liveCheck, setLiveCheck] = useState<{
     url: string;
     result: SourceLinkVerificationResult;
   } | null>(null);
-  const [emailDraft, setEmailDraft] = useState<BountyEmailDraft | null>(null);
   const pending = useRef<{ content: string; key: string } | null>(null);
   const [startingVersion] = useState(source?.version);
   const [startingStatus] = useState(source?.status);
   const action = useAction();
+  const verification = useAction();
 
   const formattedRegion = formatBountyLocation(regionChoice, cityStateChoice, locationReasoning);
   const syncCheck = verifySourceLink(url);
@@ -185,19 +213,18 @@ function SourceForm({
       setLiveCheck(null);
       return;
     }
-    setVerifying(true);
-    try {
-      const checked = await verifySourceLinkLive(clean);
-      setLiveCheck({ url: clean, result: checked });
-    } finally {
-      setVerifying(false);
-    }
+    const checked = await verifySourceLinkLive(clean, {
+      checkIndex: (normalizedUrl) =>
+        api.post<SourceIndexResult>('/bounties/verify-link', { url: normalizedUrl }),
+    });
+    setLiveCheck({ url: clean, result: checked });
   }
 
   async function saveOrSubmit(submitNow: boolean) {
+    let record: Bounty;
     if (source) {
       try {
-        await api.patch('/bounties/' + source.id, {
+        record = await api.patch<Bounty>('/bounties/' + source.id, {
           ...fields,
           version: startingVersion,
           submit: submitNow,
@@ -210,24 +237,12 @@ function SourceForm({
       const mode = submitNow ? 'submit' : 'draft';
       const content = JSON.stringify({ ...fields, mode });
       if (pending.current?.content !== content) pending.current = { content, key: randomUUID() };
-      await api.post('/bounties', { ...fields, mode, requestKey: pending.current.key });
+      record = await api.post<Bounty>('/bounties', {
+        ...fields,
+        mode,
+        requestKey: pending.current.key,
+      });
       pending.current = null;
-      if (submitNow) {
-        const draft = buildBountyEmailDraft(
-          {
-            ...fields,
-            regionChoice,
-            cityStateChoice,
-            locationReasoning,
-            linkConfirmed: activeCheck.status === 'confirmed',
-          },
-          { verifiedStatus: activeCheck.status }
-        );
-        setEmailDraft(draft);
-        if (Platform.OS !== 'web') {
-          void Linking.openURL(draft.mailtoUrl).catch(() => undefined);
-        }
-      }
       setTitle('');
       setUrl('');
       setRegionChoice('');
@@ -237,6 +252,11 @@ function SourceForm({
       setMission('');
       setNote('');
       setLiveCheck(null);
+    }
+    if (submitNow) {
+      prepareEmail(
+        buildBountyEmailDraft(record, { receiptId: record.id, verifiedStatus: activeCheck.status })
+      );
     }
     await refresh();
     onSubmitted?.();
@@ -277,9 +297,9 @@ function SourceForm({
         <AppButton
           label="Verify link"
           size="sm"
-          isLoading={verifying}
-          disabled={verifying}
-          onPress={() => void verifyCurrentLink()}
+          isLoading={verification.busy}
+          disabled={verification.busy || !isSubmittableSourceLink(syncCheck)}
+          onPress={() => void verification.run(verifyCurrentLink)}
         />
         {url.trim().length > 0 ? (
           <StatusBadge
@@ -294,6 +314,7 @@ function SourceForm({
           />
         ) : null}
       </View>
+      <ActionMessage action={verification} />
       <ProjectSelectDropdown
         label="Region"
         mode="single"
@@ -374,24 +395,6 @@ function SourceForm({
         />
         {cancel && <AppButton label="Cancel revision" onPress={cancel} disabled={action.busy} />}
       </View>
-      {emailDraft ? (
-        <Pressable
-          accessibilityRole="link"
-          accessibilityLabel={`Open drafted email to ${emailDraft.to}`}
-          {...(Platform.OS === 'web' ? ({ href: emailDraft.mailtoUrl } as object) : {})}
-          onPress={
-            Platform.OS === 'web'
-              ? undefined
-              : () => {
-                  void Linking.openURL(emailDraft.mailtoUrl);
-                }
-          }
-        >
-          <AppText color="primary">
-            Drafted email to {emailDraft.to} ({emailDraft.priorityTag})
-          </AppText>
-        </Pressable>
-      ) : null}
       <ActionMessage action={action} />
     </>
   );
@@ -497,7 +500,6 @@ export function SettingsPane({
 }) {
   const action = useAction();
   const [name, setName] = useState(member.displayName);
-  const [exportedPreview, setExportedPreview] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   return (
     <Card>
@@ -539,11 +541,10 @@ export function SettingsPane({
         onPress={() =>
           void action.run(async () => {
             const payload = await api.exportAccount();
-            setExportedPreview(JSON.stringify(payload, null, 2).slice(0, 600));
-          }, 'Account data export prepared.')
+            await downloadAccountJson(JSON.stringify(payload, null, 2));
+          }, 'Account data export ready.')
         }
       />
-      {Boolean(exportedPreview) && <AppText selectable>{exportedPreview}</AppText>}
       {!confirmDelete ? (
         <AppButton
           label="Delete account"

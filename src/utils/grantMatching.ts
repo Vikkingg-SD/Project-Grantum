@@ -70,10 +70,8 @@ function lexicalOverlapScore(grantText: string, projectText: string, maxPoints: 
   return Math.round(ratio * maxPoints);
 }
 
-export function parseDollarRange(text: string): { min: number; max: number } | null {
-  const matches = Array.from(text.matchAll(/\$\s*(\d+(?:[.,]\d+)?)\s*([km])?/gi));
-  if (matches.length === 0) return null;
-  const amounts = matches
+function parseDollarAmounts(text: string): number[] {
+  return Array.from(text.matchAll(/\$\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*([km])?/gi))
     .map((match) => {
       const base = Number(match[1].replaceAll(',', ''));
       if (!Number.isFinite(base)) return NaN;
@@ -83,23 +81,16 @@ export function parseDollarRange(text: string): { min: number; max: number } | n
       return base;
     })
     .filter((num) => Number.isFinite(num) && num > 0);
+}
+
+export function parseDollarRange(text: string): { min: number; max: number } | null {
+  const amounts = parseDollarAmounts(text);
   if (amounts.length === 0) return null;
-  if (amounts.length === 1) return { min: amounts[0], max: amounts[0] };
-  return { min: Math.min(amounts[0], amounts[1]), max: Math.max(amounts[0], amounts[1]) };
+  return { min: Math.min(...amounts), max: Math.max(...amounts) };
 }
 
 function parsePrimaryProjectBudget(budgetText: string): number | null {
-  const range = parseDollarRange(budgetText);
-  if (!range) return null;
-  const matches = Array.from(budgetText.matchAll(/\$\s*(\d+(?:[.,]\d+)?)\s*([km])?/gi));
-  if (matches.length === 0) return null;
-  const first = matches[0];
-  const base = Number(first[1].replaceAll(',', ''));
-  const suffix = (first[2] ?? '').toLowerCase();
-  if (!Number.isFinite(base)) return null;
-  if (suffix === 'k') return base * 1_000;
-  if (suffix === 'm') return base * 1_000_000;
-  return base;
+  return parseDollarAmounts(budgetText)[0] ?? null;
 }
 
 function grantRegionLabel(grantRegion: string): string {

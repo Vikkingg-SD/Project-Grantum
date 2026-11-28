@@ -1,4 +1,3 @@
-import { ENV } from '@/config/env';
 import {
   BOUNTY_CITY_STATE_BY_REGION,
   BOUNTY_LOCATION_OTHER_NONE,
@@ -302,81 +301,45 @@ export function verifySourceLink(value: string): SourceLinkVerificationResult {
   return verifySourceLinkInternal(value, 0);
 }
 
+export type SourceIndexResult = {
+  status: 'blocked' | 'unconfirmed' | 'confirmed';
+  confirmed: boolean;
+  normalizedUrl?: string;
+  message?: string;
+};
+
 export async function verifySourceLinkLive(
   value: string,
-  options?: { fetcher?: typeof fetch; apiBaseUrl?: string }
+  options?: {
+    fetcher?: typeof fetch;
+    checkIndex?: (url: string) => Promise<SourceIndexResult>;
+  }
 ): Promise<SourceLinkVerificationResult> {
   const base = verifySourceLink(value);
-  if (!isSubmittableSourceLink(base) || !base.normalizedUrl) {
-    return base;
+  if (!isSubmittableSourceLink(base) || !base.normalizedUrl) return base;
+
+  if (options?.checkIndex) {
+    const data = await options.checkIndex(base.normalizedUrl);
+    if (data.status === 'blocked') {
+      return {
+        ...base,
+        normalizedUrl: undefined,
+        status: 'unconfirmed-host',
+        badgeLabel: 'Link unconfirmed',
+        message: data.message || 'This URL could not be verified as a public funding destination.',
+      };
+    }
+    return {
+      ...base,
+      normalizedUrl: data.normalizedUrl || base.normalizedUrl,
+      status: data.confirmed ? 'confirmed' : 'format-valid',
+      badgeLabel: data.confirmed ? `Link confirmed | ${base.priority} priority` : base.badgeLabel,
+      message: data.message || base.message,
+    };
   }
 
   const fetcher = options?.fetcher ?? (typeof fetch === 'function' ? fetch : undefined);
   if (!fetcher) return base;
-
-  const apiBase = (
-    options?.apiBaseUrl ?? (ENV.DATA_SOURCE === 'api' ? ENV.API_BASE_URL : '')
-  ).replace(/\/+$/, '');
-
-  if (apiBase) {
-    try {
-      const response = await fetcher(`${apiBase}/api/v1/bounties/verify-link`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: base.normalizedUrl }),
-        signal: AbortSignal.timeout(4000),
-      });
-      if (response.ok) {
-        const data = (await response.json()) as {
-          confirmed?: boolean;
-          status?: string;
-          normalizedUrl?: string;
-          priority?: SourceLinkPriority;
-          priorityTag?: '#medium-priority' | '#higher-priority';
-          badgeLabel?: string;
-          message?: string;
-        };
-        const priority = data.priority ?? base.priority;
-        const priorityTag = data.priorityTag ?? base.priorityTag;
-        if (data.status === 'blocked' || data.status === 'invalid') {
-          return {
-            status: 'unconfirmed-host',
-            priority,
-            priorityTag,
-            badgeLabel: 'Link unconfirmed',
-            message:
-              data.message || 'This URL could not be verified as a public funding destination.',
-          };
-        }
-        if (data.confirmed) {
-          return {
-            ...base,
-            normalizedUrl: data.normalizedUrl || base.normalizedUrl,
-            priority,
-            priorityTag,
-            status: 'confirmed',
-            badgeLabel: `Link confirmed | ${priority} priority`,
-            message:
-              data.message ||
-              `Link confirmed via script check | ${priority} priority (${priorityTag}).`,
-          };
-        }
-        return {
-          ...base,
-          normalizedUrl: data.normalizedUrl || base.normalizedUrl,
-          priority,
-          priorityTag,
-          status: 'format-valid',
-          badgeLabel: `Correct format, unconfirmed | ${priority} priority`,
-          message:
-            data.message ||
-            `Correct format, unconfirmed | ${priority} priority. Submit for team verification.`,
-        };
-      }
-    } catch {
-      // Fall back to public index lookup if API helper is unreachable.
-    }
-  }
 
   try {
     const waybackUrl = `https://archive.org/wayback/available?url=${encodeURIComponent(base.normalizedUrl)}`;

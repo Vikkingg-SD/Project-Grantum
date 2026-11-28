@@ -517,30 +517,34 @@ def test_given_bounty_link_verifier_when_checking_public_vs_private_urls_then_ss
     assert blocked.status_code == 200
     assert blocked.json["status"] == "blocked" and blocked.json["confirmed"] is False
 
-    class FakeResp:
-        def __init__(self, status_code, body=b"", json_data=None):
-            self.status_code = status_code
-            self.headers = {}
-            self.content = body
-            self._json = json_data or {}
+    class IndexResponse:
+        status_code = 200
+
+        def __init__(self, available):
+            self.available = available
 
         def json(self):
-            return self._json
+            return {"archived_snapshots": {"closest": {"available": self.available}}}
+
+    def lookup_index(url, *, params, allow_redirects, timeout):
+        assert url == "https://archive.org/wayback/available"
+        assert not allow_redirects and timeout > 0
+        return IndexResponse(params["url"] == "https://techcrunch.com/2026/grants-call")
 
     deep_confirmed = verify_public_source_url(
         "https://techcrunch.com/2026/grants-call",
-        ip_checker=lambda _host: True,
-        fetcher=lambda _url, **_kw: FakeResp(200, b"<html>Funding notice</html>"),
+        fetcher=lookup_index,
     )
     assert deep_confirmed["confirmed"] is True
     assert deep_confirmed["priorityTag"] == "#higher-priority"
 
     unconfirmed = verify_public_source_url(
         "https://anything-bs.org",
-        ip_checker=lambda _host: False,
+        fetcher=lookup_index,
     )
     assert unconfirmed["confirmed"] is False
     assert unconfirmed["badgeLabel"] == "Correct format, unconfirmed | medium priority"
+    assert verify_public_source_url("https://example.org:bad")["status"] == "blocked"
 
 
 def test_given_project_match_cursor_pagination_and_cyrillic_pdf_when_requested_then_headers_and_unicode_work(
@@ -573,6 +577,8 @@ def test_given_project_match_cursor_pagination_and_cyrillic_pdf_when_requested_t
     assert complete_detail.status_code == 200
     assert complete_detail.json["profileComplete"] is True
     assert complete_detail.json["matchPct"] > 0
+    unselected_detail = api(app, "GET", "/grants/1", owner)
+    assert unselected_detail.json["comparison"]["computedScore"] is None
 
     page1 = api(app, "GET", "/grants?limit=1", owner)
     assert page1.status_code == 200 and len(page1.json) == 1
@@ -648,10 +654,10 @@ def test_given_account_export_deletion_and_rate_limit_when_executed_then_gdpr_an
     strict = SlidingWindowLimiter(2, window_seconds=60)
     app.extensions["grantum_limiter"] = strict
     try:
-        # Test per-key limiter enforcement directly as wired in before_request
-        assert strict.check("test-key") == (True, 0)
-        assert strict.check("test-key") == (True, 0)
-        allowed, retry_after = strict.check("test-key")
-        assert allowed is False and retry_after >= 1
+        assert api(app, "GET", "/auth/me", peer).status_code == 200
+        assert api(app, "GET", "/auth/me", peer).status_code == 200
+        limited = api(app, "GET", "/auth/me", peer)
+        assert limited.status_code == 429
+        assert int(limited.headers["Retry-After"]) >= 1
     finally:
         app.extensions["grantum_limiter"] = limiter

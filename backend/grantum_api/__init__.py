@@ -1,15 +1,14 @@
 from datetime import UTC, datetime
-from hashlib import sha256
 from uuid import uuid4
 
-from flask import Flask, abort, g, jsonify, request
+from flask import Flask, abort, current_app, g, jsonify, request
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from .auth import firebase_verifier
+from .auth import firebase_app_for, firebase_verifier
 from .config import Settings
 from .rate_limit import SlidingWindowLimiter
 
@@ -45,28 +44,17 @@ def create_app(settings=None, *, test_verifier=None):
         },
     )
     sessions = sessionmaker(engine, expire_on_commit=False)
-    limiter = SlidingWindowLimiter(settings.rate_limit_per_minute, window_seconds=60)
     app.extensions["grantum_engine"] = engine
-    app.extensions["grantum_verifier"] = test_verifier or firebase_verifier(settings)
-    app.extensions["grantum_limiter"] = limiter
+    firebase_app = None if test_verifier else firebase_app_for(settings)
+    app.extensions["grantum_firebase_app"] = firebase_app
+    app.extensions["grantum_verifier"] = test_verifier or firebase_verifier(firebase_app)
+    app.extensions["grantum_limiter"] = SlidingWindowLimiter(settings.rate_limit_per_minute)
 
     @app.before_request
     def open_request():
         g.request_id = uuid4().hex
         if request.method != "OPTIONS" and request.path != "/healthz":
-            auth_header = request.headers.get("Authorization", "")
-            token = (
-                auth_header.partition(" ")[2] if auth_header.lower().startswith("bearer ") else ""
-            )
-            rate_key = (
-                f"tok:{sha256(token.encode('utf-8')).hexdigest()[:24]}"
-                if token
-                else f"ip:{request.remote_addr or 'unknown'}"
-            )
-            allowed, retry_after = limiter.check(rate_key)
-            if not allowed:
-                g.rate_limit_retry_after = retry_after
-                abort(429, "Too many requests. Wait before trying again.")
+            enforce_rate_limit(f"ip:{request.remote_addr or 'unknown'}")
         g.db = sessions()
 
     @app.after_request
@@ -157,6 +145,13 @@ def create_app(settings=None, *, test_verifier=None):
     for blueprint in [project_routes, attempt_routes, service_routes]:
         app.register_blueprint(blueprint, url_prefix="/api/v1")
     return app
+
+
+def enforce_rate_limit(key):
+    allowed, retry_after = current_app.extensions["grantum_limiter"].check(key)
+    if not allowed:
+        g.rate_limit_retry_after = retry_after
+        abort(429, "Too many requests. Wait before trying again.")
 
 
 def error(status, message):

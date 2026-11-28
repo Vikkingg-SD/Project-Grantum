@@ -281,7 +281,17 @@ export default function DiscoveryScreen() {
               testID="discovery-active-application-badge"
               label={`${activeDraft.title} · ${activeDraft.completionPct}% done`}
               actionLabel="Continue chosen application"
-              onPress={() => openDraftById(activeDraft.grantId)}
+              onPress={() => {
+                if (
+                  !('applicationId' in activeDraft) ||
+                  typeof activeDraft.applicationId !== 'string'
+                ) {
+                  openDraftById(activeDraft.grantId);
+                  return;
+                }
+                selectActiveApplication(activeDraft.applicationId);
+                navigation.navigateTo('drafting', activeDraft.grantId, activeDraft.applicationId);
+              }}
               style={styles.centerBadge}
               variant={matchTier(activeDraft.completionPct)}
             />

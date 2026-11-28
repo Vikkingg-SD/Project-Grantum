@@ -257,6 +257,15 @@ export default function DashboardScreen() {
   }
 
   const active = resolvedActiveDraft;
+  function resumeChosenApplication() {
+    if (!active) return;
+    if (!('applicationId' in active) || typeof active.applicationId !== 'string') {
+      openDraft(active.grantId);
+      return;
+    }
+    selectActiveApplication(active.applicationId);
+    navigation.navigateTo('drafting', active.grantId, active.applicationId);
+  }
   const displayName =
     (ENV.DATA_SOURCE === 'api' ? summary.data.greetingName : nickname).trim() ||
     summary.data.greetingName.trim() ||
@@ -305,7 +314,7 @@ export default function DashboardScreen() {
           <HeroContinueCard
             projectTitle={active.title}
             completionPct={active.completionPct}
-            onResume={() => openDraft(active.grantId)}
+            onResume={resumeChosenApplication}
           />
         ) : (
           <HeroContinueCard
@@ -341,7 +350,7 @@ export default function DashboardScreen() {
               testID="dashboard-active-application-badge"
               label={`${active.title} · ${active.completionPct}% done`}
               actionLabel="Continue chosen application"
-              onPress={() => openDraft(active.grantId)}
+              onPress={resumeChosenApplication}
               style={styles.profile}
               variant={matchTier(active.completionPct)}
             />

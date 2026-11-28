@@ -47,28 +47,6 @@ def _lexical_score(grant_text: str, project_text: str, max_points: int) -> int:
     return round(ratio * max_points)
 
 
-def _parse_dollar_range(text: str) -> tuple[float, float] | None:
-    matches = re.findall(r"\$\s*(\d+(?:[.,]\d+)?)\s*([km])?", text, re.IGNORECASE)
-    if not matches:
-        return None
-    values: list[float] = []
-    for raw_num, suffix in matches:
-        try:
-            num = float(raw_num.replace(",", ""))
-        except ValueError:
-            continue
-        low = suffix.lower()
-        if low == "k":
-            num *= 1_000
-        elif low == "m":
-            num *= 1_000_000
-        if num > 0:
-            values.append(num)
-    if not values:
-        return None
-    return min(values), max(values)
-
-
 def is_project_complete(project) -> bool:
     return bool(
         project is not None
@@ -144,31 +122,12 @@ def evaluate_grant_project_match(grant, project) -> dict:
         hard_gate_failed = True
         region_detail = f'Project region "{p_region}" does not include "{grant.region}".'
 
-    grant_range = _parse_dollar_range(grant.amount)
-    budget_range = _parse_dollar_range(p_desc)
-    if grant_range and budget_range:
-        g_min, g_max = grant_range
-        req = budget_range[0]
-        if g_min * 0.5 <= req <= g_max * 1.15:
-            budget_pts = 10
-            budget_status = "aligned"
-            budget_detail = f"Budget figure fits within {grant.amount}."
-        elif req > g_max * 1.5:
-            budget_pts = 0
-            budget_status = "mismatch"
-            hard_gate_failed = True
-            budget_detail = f"Budget figure exceeds {grant.amount} ceiling."
-        else:
-            budget_pts = 5
-            budget_status = "review"
-            budget_detail = f"Budget near edge of {grant.amount}."
-    else:
-        budget_pts = 5 if p_desc else 0
-        budget_status = "review" if p_desc else "missing"
-        budget_detail = f"Grant funding window: {grant.amount}."
+    budget_status = "review"
+    budget_detail = f"Grant funding window: {grant.amount}. Review against the project budget."
 
     entity_pts = 10 if p_entity else 0
-    raw_score = max(0, min(100, topic_pts + delivery_pts + region_pts + budget_pts + entity_pts))
+    # The connected profile has no structured funding request. Score available criteria.
+    raw_score = round((topic_pts + delivery_pts + region_pts + entity_pts) * 100 / 90)
     capped = min(39, raw_score) if hard_gate_failed else raw_score
     computed_score = capped if complete else None
 

@@ -3,7 +3,6 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from typing import get_args
 
-import firebase_admin
 from firebase_admin import auth as firebase_auth
 from firebase_admin import exceptions as firebase_exceptions
 from flask import Blueprint, abort, current_app, g, request
@@ -184,6 +183,9 @@ def export_account_data():
 @routes.delete("/auth/me")
 def delete_account():
     actor = account(lock=True)
+    auth_age = datetime.now(UTC).timestamp() - g.grantum_identity.authenticated_at
+    if not 0 <= auth_age <= 300:
+        abort(403, "Sign out and sign in again before deleting your account.")
     actor_subject = actor.subject
     memberships = g.db.execute(
         select(Membership, Project)
@@ -290,15 +292,15 @@ def delete_account():
     g.db.flush()
 
     firebase_status = "skipped"
+    firebase_app = current_app.extensions["grantum_firebase_app"]
     try:
-        for app_instance in firebase_admin._apps.values():
-            firebase_auth.delete_user(actor_subject, app=app_instance)
+        if firebase_app is not None:
+            firebase_auth.delete_user(actor_subject, app=firebase_app)
             firebase_status = "deleted"
-            break
     except firebase_auth.UserNotFoundError:
         firebase_status = "not-found"
     except firebase_exceptions.FirebaseError:
-        firebase_status = "retry-later"
+        abort(503, "The identity service could not finish deletion. Try again.")
 
     return {
         "deleted": True,
@@ -333,18 +335,10 @@ def finish_onboarding():
 
 
 def resolve_match_project(actor, project_id_raw):
-    if not actor:
+    if not actor or not project_id_raw:
         return None
-    if project_id_raw:
-        proj, _ = project_access(project_id_raw, actor)
-        return proj
-    return g.db.scalar(
-        select(Project)
-        .join(Membership, Membership.project_id == Project.id)
-        .where(Membership.account_id == actor.id, Project.archived.is_(False))
-        .order_by(Project.name, Project.id)
-        .limit(1)
-    )
+    project, _ = project_access(project_id_raw, actor)
+    return project
 
 
 def grant_view(grant, *, detail=False, saved=False, project=None):

@@ -35,13 +35,17 @@ const tabs = [
 type Tab = (typeof tabs)[number];
 type AttemptAccess = { record: Attempt; denied: null } | { record: null; denied: ApiError };
 
-export function AttemptPane(props: Props) {
-  const { api, scope, attemptId, grantId } = props;
-  const [tab, setTab] = useState<Tab>('Drafting');
+export function useAttemptAccess(
+  api: ConnectedClient,
+  scope: readonly string[],
+  attemptId?: string,
+  enabled = true
+) {
   const cache = useQueryClient();
-  const query = useQuery<AttemptAccess>({
+  return useQuery<AttemptAccess>({
     queryKey: [...scope, 'attempt', attemptId],
     queryFn: async () => {
+      if (!attemptId) throw new Error('Choose an application first.');
       try {
         return { record: await api.attempt(attemptId), denied: null };
       } catch (error) {
@@ -54,11 +58,18 @@ export function AttemptPane(props: Props) {
         throw error;
       }
     },
+    enabled: Boolean(attemptId) && enabled,
     retry: false,
     staleTime: 0,
     refetchOnMount: 'always',
     refetchOnWindowFocus: 'always',
   });
+}
+
+export function AttemptPane(props: Props) {
+  const { api, scope, attemptId, grantId } = props;
+  const [tab, setTab] = useState<Tab>('Drafting');
+  const query = useAttemptAccess(api, scope, attemptId);
   const record = query.data?.record;
   if (!record)
     return (

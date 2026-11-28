@@ -75,7 +75,6 @@ async function main() {
         .normalizedUrl === 'https://foundation.org/grants/2026'
   );
   const confirmedLive = await verifySourceLinkLive('https://techcrunch.com/grants/2026', {
-    apiBaseUrl: '',
     fetcher: (async () =>
       ({
         ok: true,
@@ -83,7 +82,6 @@ async function main() {
       }) as Response) as typeof fetch,
   });
   const unconfirmedLive = await verifySourceLinkLive('https://anything-bs-unindexed.org', {
-    apiBaseUrl: '',
     fetcher: (async () =>
       ({
         ok: true,

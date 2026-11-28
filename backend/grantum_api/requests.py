@@ -7,6 +7,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
+from . import enforce_rate_limit
 from .auth import request_identity
 from .models import Account, Attempt, Membership, Project, new_id
 
@@ -21,7 +22,11 @@ def parse(model):
 
 
 def account(*, create=False, lock=False):
-    identity = request_identity(current_app.extensions["grantum_verifier"])
+    identity = g.get("grantum_identity")
+    if identity is None:
+        identity = request_identity(current_app.extensions["grantum_verifier"])
+        enforce_rate_limit(f"uid:{identity.subject}")
+        g.grantum_identity = identity
     if create:
         g.db.execute(
             insert(Account)

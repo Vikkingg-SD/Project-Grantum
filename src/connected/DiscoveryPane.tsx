@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { View } from 'react-native';
+import { ScrollView, View } from 'react-native';
 import { randomUUID } from 'expo-crypto';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Star from 'lucide-react-native/icons/star';
@@ -8,6 +8,9 @@ import { AppInput } from '@/components/atoms/AppInput';
 import { AppText } from '@/components/atoms/AppText';
 import { IconButton } from '@/components/atoms/IconButton';
 import { StatusBadge } from '@/components/atoms/StatusBadge';
+import { PressableBadge } from '@/components/molecules/PressableBadge';
+import { ModalSheetLayout } from '@/components/templates/ModalSheetLayout';
+import { SPACING } from '@/config/theme';
 import { useTheme } from '@/hooks/useTheme';
 import { matchTier } from '@/utils/scoring';
 import { actionStyles, ActionMessage, Card, QueryMessage, useAction } from './ui';
@@ -24,7 +27,9 @@ export function DiscoveryPane({
   scope,
   openAttempt,
   openProjects,
-}: BaseProps & { openProjects: () => void }) {
+  activeDraft,
+  chosenProjectId,
+}: BaseProps & { openProjects: () => void; activeDraft?: Attempt; chosenProjectId?: string }) {
   const theme = useTheme();
   const queryClient = useQueryClient();
   const saveAction = useAction();
@@ -35,14 +40,12 @@ export function DiscoveryPane({
   const [savedOnly, setSavedOnly] = useState(false);
   const [opportunity, setOpportunity] = useState('');
   const [compareGrantId, setCompareGrantId] = useState('');
+  const [comparisonProjectId, setComparisonProjectId] = useState('');
   const projects = useQuery({
     queryKey: [...scope, 'projects'],
     queryFn: () => api.get<Project[]>('/projects'),
   });
-  const activeProjectId =
-    projects.data?.find((proj) => !proj.archived && proj.profileComplete)?.id ??
-    projects.data?.find((proj) => !proj.archived)?.id ??
-    '';
+  const activeProjectId = comparisonProjectId || chosenProjectId || '';
   const catalogOptions = useQuery({
     queryKey: [...scope, 'catalog', 'facets'],
     queryFn: () => api.grants(''),
@@ -103,6 +106,33 @@ export function DiscoveryPane({
   return (
     <View style={actionStyles.block}>
       <AppText variant="h2">Discovery</AppText>
+      {activeDraft && (
+        <PressableBadge
+          label={`${activeDraft.grantTitle || activeDraft.title} · ${activeDraft.completionPct}% done`}
+          actionLabel="Continue chosen application"
+          onPress={() => openAttempt(activeDraft.id, activeDraft.grantId)}
+          variant={matchTier(activeDraft.completionPct)}
+        />
+      )}
+      {Boolean(projects.data?.some((project) => !project.archived)) && (
+        <View style={actionStyles.block}>
+          <AppText variant="label">Compare with a project</AppText>
+          <View style={actionStyles.row}>
+            {projects.data
+              ?.filter((project) => !project.archived)
+              .map((project) => (
+                <AppButton
+                  key={project.id}
+                  label={project.name}
+                  size="sm"
+                  variant="outline"
+                  selected={activeProjectId === project.id}
+                  onPress={() => setComparisonProjectId(project.id)}
+                />
+              ))}
+          </View>
+        </View>
+      )}
       <View style={actionStyles.block}>
         <AppInput
           label="Search opportunities"
@@ -192,7 +222,11 @@ export function DiscoveryPane({
             />
             <StatusBadge
               label={
-                grant.profileComplete ? `${grant.matchPct}% match` : 'Complete profile to match'
+                grant.profileComplete
+                  ? `${grant.matchPct}% match`
+                  : activeProjectId
+                    ? 'Complete profile to match'
+                    : 'Choose a project to match'
               }
               variant={grant.profileComplete ? matchTier(grant.matchPct) : 'neutral'}
             />
@@ -218,7 +252,7 @@ export function DiscoveryPane({
           {opportunity === grant.id && (
             <OpportunityDetails
               grantId={grant.id}
-              activeProjectId={activeProjectId}
+              comparisonProjectId={activeProjectId}
               showCompare={compareGrantId === grant.id}
               onToggleCompare={() =>
                 setCompareGrantId((prev) => (prev === grant.id ? '' : grant.id))
@@ -242,7 +276,7 @@ export function DiscoveryPane({
 
 function OpportunityDetails({
   grantId,
-  activeProjectId,
+  comparisonProjectId,
   showCompare,
   onToggleCompare,
   api,
@@ -254,7 +288,7 @@ function OpportunityDetails({
   openProjects,
 }: BaseProps & {
   grantId: string;
-  activeProjectId?: string;
+  comparisonProjectId: string;
   showCompare: boolean;
   onToggleCompare: () => void;
   projects?: Project[];
@@ -267,10 +301,12 @@ function OpportunityDetails({
   const pendingKey = useRef<{ bodyKey: string; key: string } | null>(null);
   const action = useAction();
   const cache = useQueryClient();
-  const projectId = selected || activeProjectId || projects?.[0]?.id || '';
+  const projectId =
+    selected ||
+    (projects?.some((project) => project.id === comparisonProjectId) ? comparisonProjectId : '');
   const query = useQuery({
-    queryKey: [...scope, 'opportunity', grantId, projectId],
-    queryFn: () => api.grantDetail(grantId, projectId || undefined),
+    queryKey: [...scope, 'opportunity', grantId, comparisonProjectId],
+    queryFn: () => api.grantDetail(grantId, comparisonProjectId || undefined),
   });
   const detail = query.data;
   async function create() {
@@ -307,29 +343,47 @@ function OpportunityDetails({
             size="sm"
             onPress={onToggleCompare}
           />
-          {showCompare && detail.comparison ? (
-            <View style={actionStyles.block}>
-              <AppText variant="label">
-                {detail.comparison.profileComplete
-                  ? `Project comparison · ${detail.comparison.score}% match (${detail.comparison.projectName ?? 'Project'})`
-                  : 'Complete all Project Profile fields to calculate match percentage'}
-              </AppText>
-              {detail.comparison.sectionComparisons.map((item) => (
-                <View key={item.sectionTitle} style={actionStyles.block}>
-                  <AppText variant="label">{item.sectionTitle}</AppText>
-                  <AppText color="muted">Grant: {item.grantText}</AppText>
-                  <AppText color="primary">{'>>> vs. your project'}</AppText>
-                  <AppText>Yours: {item.projectText}</AppText>
-                </View>
-              ))}
-              <AppText variant="label">Eligibility review</AppText>
-              {detail.comparison.eligibilityGates.map((gate) => (
-                <AppText key={gate.rule} color="muted">
-                  {gate.rule}: {gate.detail}
+          <ModalSheetLayout
+            visible={showCompare}
+            onClose={onToggleCompare}
+            title="Compare project"
+            accessibilityLabel="Project comparison"
+          >
+            <ScrollView
+              contentContainerStyle={[
+                actionStyles.block,
+                { paddingHorizontal: SPACING.lg, paddingBottom: SPACING.lg },
+              ]}
+            >
+              {comparisonProjectId && detail.comparison ? (
+                <>
+                  <AppText variant="label">
+                    {detail.comparison.profileComplete
+                      ? `Project comparison · ${detail.comparison.score}% match (${detail.comparison.projectName ?? 'Project'})`
+                      : 'Complete all Project Profile fields to calculate match percentage'}
+                  </AppText>
+                  {detail.comparison.sectionComparisons.map((item) => (
+                    <View key={item.sectionTitle} style={actionStyles.block}>
+                      <AppText variant="label">{item.sectionTitle}</AppText>
+                      <AppText color="muted">Grant: {item.grantText}</AppText>
+                      <AppText color="primary">{'>>> vs. your project'}</AppText>
+                      <AppText>Yours: {item.projectText}</AppText>
+                    </View>
+                  ))}
+                  <AppText variant="label">Eligibility review</AppText>
+                  {detail.comparison.eligibilityGates.map((gate) => (
+                    <AppText key={gate.rule} color="muted">
+                      {gate.rule}: {gate.detail}
+                    </AppText>
+                  ))}
+                </>
+              ) : (
+                <AppText color="muted">
+                  Choose a project in Discovery to compare it with this opportunity.
                 </AppText>
-              ))}
-            </View>
-          ) : null}
+              )}
+            </ScrollView>
+          </ModalSheetLayout>
           <QueryMessage
             pending={!projects && !projectsError}
             error={projectsError}
@@ -360,6 +414,7 @@ function OpportunityDetails({
               <AppButton
                 label="Start application attempt"
                 variant="primary"
+                disabled={!projectId}
                 onPress={() => void action.run(create)}
                 isLoading={action.busy}
               />
