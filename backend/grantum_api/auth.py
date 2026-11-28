@@ -40,6 +40,7 @@ def firebase_verifier(settings: Settings) -> Callable[[str], Identity]:
             auth.ExpiredIdTokenError,
             auth.RevokedIdTokenError,
             auth.UserDisabledError,
+            auth.UserNotFoundError,
             ValueError,
         ):
             abort(401, "Sign in again to continue.")

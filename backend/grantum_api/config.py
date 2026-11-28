@@ -17,6 +17,8 @@ class Settings:
     allowed_origins: frozenset[str]
     posthog_key: str = ""
     posthog_origin: str = "https://us.i.posthog.com"
+    trusted_proxies: int = 0
+    rate_limit_per_minute: int = 240
 
     @classmethod
     def from_env(cls):
@@ -65,4 +67,28 @@ class Settings:
         posthog_origin = environ.get("GRANTUM_POSTHOG_ORIGIN", "https://us.i.posthog.com")
         if posthog_origin not in {"https://us.i.posthog.com", "https://eu.i.posthog.com"}:
             raise RuntimeError("Choose a supported PostHog ingestion origin.")
-        return cls(database, project, local, origins, posthog_key, posthog_origin)
+        try:
+            trusted_proxies = int(environ.get("GRANTUM_TRUSTED_PROXIES", "0"))
+        except ValueError as error:
+            raise RuntimeError("GRANTUM_TRUSTED_PROXIES must be a non-negative integer.") from error
+        if not 0 <= trusted_proxies <= 5:
+            raise RuntimeError("GRANTUM_TRUSTED_PROXIES must be between 0 and 5.")
+        default_limit = "600" if local else "240"
+        try:
+            rate_limit_per_minute = int(environ.get("GRANTUM_RATE_LIMIT_PER_MINUTE", default_limit))
+        except ValueError as error:
+            raise RuntimeError(
+                "GRANTUM_RATE_LIMIT_PER_MINUTE must be a positive integer."
+            ) from error
+        if rate_limit_per_minute < 1:
+            raise RuntimeError("GRANTUM_RATE_LIMIT_PER_MINUTE must be at least 1.")
+        return cls(
+            database,
+            project,
+            local,
+            origins,
+            posthog_key,
+            posthog_origin,
+            trusted_proxies,
+            rate_limit_per_minute,
+        )

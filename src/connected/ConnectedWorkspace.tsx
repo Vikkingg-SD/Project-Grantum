@@ -421,7 +421,7 @@ function DashboardPane({
           expanded={switcherOpen}
           onPress={() => setSwitcherOpen((open) => !open)}
         />
-        <StatusBadge label="In Drafting" variant="brand" />
+        {next ? <StatusBadge label="In Drafting" variant="brand" /> : null}
       </View>
       {switcherOpen ? (
         <View style={actionStyles.block}>

@@ -163,15 +163,13 @@ try {
               );
             assert.deepEqual(outside, []);
             if (route === 'discovery-studio') {
-              await expect(page.getByText(/^Project Profile \d+% Done$/)).toBeVisible();
-              const scoreText = page.getByText('94% match', { exact: true }).first();
+              await expect(page.getByText(/^\d+ opportunities$/)).toHaveCount(0);
+              await expect(page.getByText(/^Project Profile \d+% Done$/)).toHaveCount(0);
+              await expect(page.getByTestId('workspace-studio-status-badge')).toHaveCount(0);
+              const scoreText = page
+                .getByText('Complete profile to match', { exact: true })
+                .first();
               await expect(scoreText).toBeVisible();
-              const scoreColor = await scoreText.evaluate((el) => getComputedStyle(el).color);
-              assert.equal(
-                scoreColor,
-                theme === 'dark' ? 'rgb(0, 179, 93)' : 'rgb(0, 107, 54)',
-                `Discovery 94% match must use green verified color, got ${scoreColor}`
-              );
               const applyButton = await page
                 .getByRole('button', { name: 'Help me apply', exact: true })
                 .first()
@@ -201,6 +199,8 @@ try {
               ).toHaveCount(0);
               await expect(page.getByRole('button', { name: /^Project:/ })).toHaveCount(0);
               await expect(page.getByRole('button', { name: /^My Works \(/ })).toHaveCount(0);
+              await expect(page.getByText(/^Profile \d+% done$/)).toHaveCount(0);
+              await expect(page.getByTestId('workspace-studio-status-badge')).toHaveCount(0);
               await expect(
                 page.getByText(/Sample portfolio|Pipeline overview|Pre-screen/i)
               ).toHaveCount(0);
@@ -214,14 +214,9 @@ try {
                   roadmapBox.y + roadmapBox.height <= activeAppBox.y + 2,
                 `Roadmap must sit above Start application card: ${JSON.stringify({ roadmapBox, activeAppBox })}`
               );
-              const scoreText = page.getByText('94% match', { exact: true }).first();
-              await expect(scoreText).toBeVisible();
-              const scoreColor = await scoreText.evaluate((el) => getComputedStyle(el).color);
-              assert.equal(
-                scoreColor,
-                theme === 'dark' ? 'rgb(0, 179, 93)' : 'rgb(0, 107, 54)',
-                `Dashboard 94% match must use green verified color, got ${scoreColor}`
-              );
+              await expect(
+                page.getByText('Complete profile to match', { exact: true }).first()
+              ).toBeVisible();
               await expect(page.getByTestId('notification-badge')).toHaveText('4');
               await expect(
                 page.getByRole('button', { name: 'Feedback | About us', exact: true })
@@ -232,11 +227,9 @@ try {
               await expect(
                 page.getByRole('button', { name: 'Roadmap and feedback', exact: true })
               ).toHaveCount(0);
-              const badge = await page.getByText(/^Profile \d+% done$/).boundingBox();
-              const button = await page
-                .getByRole('button', { name: 'Show all', exact: true })
-                .boundingBox();
-              assert.ok(Math.abs(badge.y + badge.height / 2 - button.y - button.height / 2) < 2);
+              await expect(
+                page.getByRole('button', { name: 'Show all', exact: true })
+              ).toBeVisible();
             }
             if (route === 'drafting') {
               const button = await page
@@ -359,7 +352,9 @@ try {
       await filter.click();
       await expect(filter).toHaveAttribute('aria-expanded', 'true');
       await page.getByRole('checkbox', { name: 'Saved', exact: true }).click();
-      await expect(page.getByText('1 opportunity', { exact: true })).toBeVisible();
+      await expect(
+        page.getByRole('button', { name: 'Library: Saved ×. Remove filter' })
+      ).toBeVisible();
       await page.getByRole('button', { name: 'Reset', exact: true }).click();
       await page
         .getByRole('button', {
@@ -374,7 +369,7 @@ try {
         page.getByRole('heading', { name: 'No grants match your exact criteria' })
       ).toBeVisible();
       await page.getByRole('button', { name: 'Reset', exact: true }).click();
-      await expect(page.getByText('3 opportunities', { exact: true })).toBeVisible();
+      await expect(page.getByText('3 opportunities', { exact: true })).toHaveCount(0);
       await filter.click();
     }
   );

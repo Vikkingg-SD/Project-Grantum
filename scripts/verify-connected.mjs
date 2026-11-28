@@ -346,6 +346,9 @@ try {
   checks.push('Project profile revision history and historical restore');
 
   await choose(page, 'Discovery');
+  await expect(page.getByText('Complete profile to match', { exact: true }).first()).toBeVisible();
+  await button(page, 'Compare project').first().click();
+  await expect(page.getByText('>>> vs. your project', { exact: true }).first()).toBeVisible();
   await button(page, 'Save Community Water Access').click();
   await button(page, 'Saved').click();
   await expect(page.getByRole('heading', { name: 'Community Water Access' }).last()).toBeVisible();
@@ -423,7 +426,10 @@ try {
   await page
     .getByLabel('Source HTTPS link', { exact: true })
     .fill('https://example.org/draft-only');
-  await page.getByLabel('Location / region', { exact: true }).fill('Central Asia');
+  await button(page, 'Region: Select a region').click();
+  await button(page, 'Central Asia').click();
+  await button(page, 'City / state: Select city, state, or Other / None').click();
+  await button(page, 'Central Asia — Regional program').click();
   await button(page, 'Not published').click();
   await page
     .getByLabel('Why this source belongs in Grantum', { exact: true })
@@ -434,12 +440,22 @@ try {
   await expect(page.getByRole('heading', { name: 'Draft regional source' })).toHaveCount(0);
 
   await page.getByLabel('Source title', { exact: true }).fill('New public funding source');
-  await page.getByLabel('Source HTTPS link', { exact: true }).fill('https://example.org/grants');
+  await page.getByLabel('Source HTTPS link', { exact: true }).fill('https://techcrunch.com');
+  await expect(
+    page.getByText('Correct format, unconfirmed | medium priority', { exact: true })
+  ).toBeVisible();
+  await button(page, 'Region: Select a region').click();
+  await button(page, 'Global').click();
+  await button(page, 'City / state: Select city, state, or Other / None').click();
+  await button(page, 'Worldwide — No geographic restriction').click();
   await page
     .getByLabel('Why this source belongs in Grantum', { exact: true })
     .fill('Public program notice with applicant criteria.');
-  await button(page, 'Submit for review').click();
+  await button(page, 'Submit For Bounty').click();
   await expect(page.getByText('Status · pending', { exact: true })).toBeVisible();
+  await expect(
+    page.getByText('Drafted email to grantumoff@gmail.com (#medium-priority)', { exact: true })
+  ).toBeVisible();
   const staff = await staffFixture(projectPython);
   const submissions = await requestApi('/bounties', account.token);
   const source = submissions.find((entry) => entry.title === 'New public funding source');

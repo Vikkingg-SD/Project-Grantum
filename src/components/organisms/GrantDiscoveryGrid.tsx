@@ -9,7 +9,9 @@ import { SPACING } from '@/config/theme';
 
 export interface GrantDiscoveryGridProps {
   grants: Grant[];
+  matchScores?: Readonly<Record<string, number | null>>;
   onSelect: (grant: Grant) => void;
+  onCompare?: (grant: Grant) => void;
   onApply: (grant: Grant) => void;
   activeFilters?: GrantFilters;
   savedGrantIds?: readonly string[];
@@ -18,7 +20,9 @@ export interface GrantDiscoveryGridProps {
 
 export const GrantDiscoveryGrid = memo(function GrantDiscoveryGrid({
   grants,
+  matchScores,
   onSelect,
+  onCompare,
   onApply,
   activeFilters,
   savedGrantIds,
@@ -45,7 +49,9 @@ export const GrantDiscoveryGrid = memo(function GrantDiscoveryGrid({
         <View key={grant.id} style={desktop ? styles.column : styles.fullWidth}>
           <GrantCard
             grant={grant}
+            matchScore={matchScores ? matchScores[grant.id] : undefined}
             onSelect={onSelect}
+            onCompare={onCompare}
             onApply={onApply}
             activeFilters={activeFilters}
             saved={savedSet.has(grant.id)}

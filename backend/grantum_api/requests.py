@@ -1,3 +1,5 @@
+import json
+from base64 import urlsafe_b64decode, urlsafe_b64encode
 from uuid import UUID
 
 from flask import abort, current_app, g, request
@@ -104,3 +106,44 @@ def attempt_access(raw, actor, *, roles=None, lock=False):
 def require_version(row, expected):
     if row.version != expected:
         abort(409, "Someone changed this record. Reload before saving again.")
+
+
+def pagination_args(default_limit=100, max_limit=100):
+    raw_limit = request.args.get("limit")
+    if raw_limit is None or raw_limit == "":
+        limit = default_limit
+    else:
+        try:
+            limit = int(raw_limit)
+        except ValueError:
+            abort(422, "Pagination limit must be an integer.")
+        if not 1 <= limit <= max_limit:
+            abort(422, f"Pagination limit must be between 1 and {max_limit}.")
+    raw_cursor = request.args.get("cursor", "").strip()
+    if not raw_cursor:
+        return limit, None
+    try:
+        padded = raw_cursor + "=" * (-len(raw_cursor) % 4)
+        decoded = json.loads(urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        if not isinstance(decoded, list) or not decoded:
+            raise ValueError("Invalid cursor")
+    except (ValueError, UnicodeDecodeError, TypeError):
+        abort(422, "Invalid pagination cursor.")
+    return limit, decoded
+
+
+def encode_cursor(*values):
+    raw = json.dumps(list(values), separators=(",", ":")).encode("utf-8")
+    return urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def paginated_response(rows, limit, cursor_fn):
+    has_more = len(rows) > limit
+    items = rows[:limit]
+    if has_more and items:
+        from flask import make_response
+
+        resp = make_response(items)
+        resp.headers["X-Next-Cursor"] = cursor_fn(items[-1])
+        return resp
+    return items

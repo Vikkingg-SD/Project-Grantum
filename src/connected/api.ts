@@ -1,8 +1,23 @@
 import type { User } from '@firebase/auth';
 import { ApiError, apiClientOptions, createApiClient } from '@/api/client';
 import type { GrantDetail } from '@/types/grant';
+import type { MatchEligibilityItem, SectionComparisonItem } from '@/types/workspace';
 
-export type ConnectedGrant = GrantDetail & { category?: string; saved?: boolean };
+export type ConnectedGrantComparison = {
+  score: number;
+  computedScore: number | null;
+  profileComplete: boolean;
+  projectName: string | null;
+  sectionComparisons: SectionComparisonItem[];
+  eligibilityGates: MatchEligibilityItem[];
+};
+
+export type ConnectedGrant = GrantDetail & {
+  category?: string;
+  saved?: boolean;
+  profileComplete?: boolean;
+  comparison?: ConnectedGrantComparison;
+};
 
 export type Role = 'owner' | 'editor' | 'reviewer' | 'viewer';
 export type WorkStatus = 'drafting' | 'review' | 'ready' | 'submitted' | 'awarded' | 'declined';
@@ -210,18 +225,32 @@ export function connectedApi(user?: User) {
       validate(await request<Attempt>('/api/v1/attempts/' + encodeURIComponent(id)), checkAttempt),
     grants: (
       term: string,
-      filters?: { regions?: string[]; categories?: string[]; savedOnly?: boolean }
+      filters?: {
+        regions?: string[];
+        categories?: string[];
+        savedOnly?: boolean;
+        projectId?: string;
+      }
     ) => {
       const search = new URLSearchParams();
       if (term) search.set('q', term);
       for (const region of filters?.regions ?? []) search.append('region', region);
       for (const category of filters?.categories ?? []) search.append('category', category);
       if (filters?.savedOnly) search.set('saved', 'true');
+      if (filters?.projectId) search.set('projectId', filters.projectId);
       const query = search.toString();
       return request<ConnectedGrant[]>('/api/v1/grants' + (query ? '?' + query : ''), {
         public: !user,
       });
     },
+    grantDetail: (id: string, projectId?: string) => {
+      const query = projectId ? '?projectId=' + encodeURIComponent(projectId) : '';
+      return request<ConnectedGrant>('/api/v1/grants/' + encodeURIComponent(id) + query, {
+        public: !user,
+      });
+    },
+    exportAccount: () => request<Record<string, unknown>>('/api/v1/auth/me/export'),
+    deleteAccount: () => request<{ deleted: boolean }>('/api/v1/auth/me', { method: 'DELETE' }),
     saveGrant: (id: string) =>
       request<{ grantId: string; saved: boolean }>(
         '/api/v1/grants/' + encodeURIComponent(id) + '/save',

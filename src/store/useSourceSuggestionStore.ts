@@ -4,6 +4,8 @@ import { createDevicePersistence, type PersistenceStatus } from './devicePersist
 import { getDeviceStorage } from './deviceStorage';
 import { generateId } from '@/utils/uuid';
 import {
+  classifySourceUrlPriority,
+  formatBountyLocation,
   isBountyComplete,
   isSourceHistory,
   normalizeSourceUrl,
@@ -43,13 +45,20 @@ interface State {
 }
 
 function buildEntryFields(input: BountyFormInput, canonicalUrl: string) {
+  const formattedLocation =
+    input.regionChoice !== undefined
+      ? formatBountyLocation(input.regionChoice, input.cityStateChoice, input.locationReasoning)
+      : input.region.trim();
+  const { priorityTag } = classifySourceUrlPriority(canonicalUrl);
   return {
     title: input.title.trim(),
     url: canonicalUrl,
-    region: input.region.trim(),
+    region: formattedLocation,
     prizePool: input.prizePool.trim(),
     mission: input.mission.trim(),
     note: input.note.trim(),
+    priorityTag,
+    linkConfirmed: Boolean(input.linkConfirmed),
   };
 }
 

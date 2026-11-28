@@ -20,7 +20,10 @@ import { CenteredHeading } from '@/components/molecules/CenteredHeading';
 import { HeroContinueCard } from '@/components/molecules/HeroContinueCard';
 import { PipelineFunnelBar } from '@/components/organisms/PipelineFunnelBar';
 import { GrantDiscoveryGrid } from '@/components/organisms/GrantDiscoveryGrid';
-import { GrantDetailModalSheet } from '@/components/organisms/GrantDetailModalSheet';
+import {
+  GrantDetailModalSheet,
+  type GrantDetailTab,
+} from '@/components/organisms/GrantDetailModalSheet';
 import { WorkspaceStudioBar } from '@/components/organisms/WorkspaceStudioBar';
 import { ProductRoadmapTrack } from '@/components/organisms/ProductRoadmapTrack';
 import { FeedbackAboutModal } from '@/components/organisms/FeedbackAboutModal';
@@ -49,6 +52,7 @@ import {
 } from '@/utils/notifications';
 import { matchTier } from '@/utils/scoring';
 import { shouldShowSupportPopup } from '@/utils/supportPrompt';
+import { evaluateGrantMatch } from '@/utils/grantMatching';
 import { getProfileSyncLag } from '@/utils/workspace';
 import type { Grant } from '@/types/grant';
 
@@ -88,6 +92,9 @@ export default function DashboardScreen() {
   const readNotificationIds = useWorkspaceStore((state) => state.readNotificationIds);
   const acknowledgeNotification = useWorkspaceStore((state) => state.acknowledgeNotification);
   const [selectedGrant, setSelectedGrant] = useState<Grant | null>(null);
+  const [detailTab, setDetailTab] = useState<GrantDetailTab>('overview');
+  const storeActiveProjectId = useWorkspaceStore((state) => state.activeProjectId);
+  const profileAudits = useWorkspaceStore((state) => state.profileAudits);
   const outOfSyncCount = useMemo(
     () => workspace.applications.filter((app) => getProfileSyncLag(workspace, app.id) > 0).length,
     [workspace]
@@ -154,12 +161,49 @@ export default function DashboardScreen() {
     },
     [activeApplication, activeProjectId, ensureWorkSlot, navigation, selectActiveApplication]
   );
+  const resolvedProject = useMemo(
+    () =>
+      workspace.projects.find((item) => item.id === (storeActiveProjectId || activeProjectId)) ??
+      workspace.projects[0],
+    [activeProjectId, storeActiveProjectId, workspace.projects]
+  );
+  const resolvedRevision = useMemo(
+    () => workspace.revisions.find((rev) => rev.id === resolvedProject?.currentRevisionId),
+    [resolvedProject?.currentRevisionId, workspace.revisions]
+  );
+  const resolvedAudit = resolvedProject ? profileAudits[resolvedProject.id] : undefined;
+
+  const filtered = useMemo(() => {
+    const normalized = query.toLowerCase();
+    return (grants.data ?? []).filter((grant) =>
+      `${grant.title} ${grant.funder}`.toLowerCase().includes(normalized)
+    );
+  }, [grants.data, query]);
+
+  const matchScores = useMemo(() => {
+    const map: Record<string, number | null> = {};
+    for (const grant of filtered) {
+      map[grant.id] = evaluateGrantMatch(
+        grant,
+        resolvedProject,
+        resolvedRevision,
+        resolvedAudit
+      ).computedScore;
+    }
+    return map;
+  }, [filtered, resolvedAudit, resolvedProject, resolvedRevision]);
+
   const handleSelectGrant = useCallback(
-    (grant: Grant) => {
-      recordGrantVisit(grant.id, grant.matchPct);
+    (grant: Grant, tab: GrantDetailTab = 'overview') => {
+      recordGrantVisit(grant.id, matchScores[grant.id] ?? 0);
+      setDetailTab(tab);
       setSelectedGrant(grant);
     },
-    [recordGrantVisit]
+    [matchScores, recordGrantVisit]
+  );
+  const handleCompareGrant = useCallback(
+    (grant: Grant) => handleSelectGrant(grant, 'compare'),
+    [handleSelectGrant]
   );
   const applyGrant = useCallback((grant: Grant) => openDraft(grant.id), [openDraft]);
   const pipelineStages = useMemo(
@@ -194,12 +238,6 @@ export default function DashboardScreen() {
       defaultRequiredSections: DEFAULT_REQUIRED_SECTIONS,
     });
   }, [activeChosenApplicationId, grants.data, summary.data?.activeDraft, workbenchMap, workspace]);
-  const filtered = useMemo(() => {
-    const normalized = query.toLowerCase();
-    return (grants.data ?? []).filter((grant) =>
-      `${grant.title} ${grant.funder}`.toLowerCase().includes(normalized)
-    );
-  }, [grants.data, query]);
 
   if (summary.isPending || grants.isPending || summary.isError || grants.isError || !summary.data) {
     const error = summary.error ?? grants.error;
@@ -298,22 +336,28 @@ export default function DashboardScreen() {
           returnKeyType="search"
         />
         <View style={styles.summaryRow}>
-          <PressableBadge
-            label={'Profile ' + (profileReadiness?.score ?? 0) + '% done'}
-            actionLabel="Open project profile"
-            onPress={() => router.push('/project-profile')}
-            style={styles.profile}
-            variant={matchTier(profileReadiness?.score ?? 0)}
-          />
+          {active ? (
+            <PressableBadge
+              testID="dashboard-active-application-badge"
+              label={`${active.title} · ${active.completionPct}% done`}
+              actionLabel="Continue chosen application"
+              onPress={() => openDraft(active.grantId)}
+              style={styles.profile}
+              variant={matchTier(active.completionPct)}
+            />
+          ) : null}
           <AppButton
             label={DASHBOARD_COPY.showAll}
             variant="ghost"
+            style={!active ? styles.showAllRight : undefined}
             onPress={() => navigation.navigateTo('discovery')}
           />
         </View>
         <GrantDiscoveryGrid
           grants={filtered}
-          onSelect={handleSelectGrant}
+          matchScores={matchScores}
+          onSelect={(grant) => handleSelectGrant(grant, 'overview')}
+          onCompare={handleCompareGrant}
           onApply={applyGrant}
           savedGrantIds={savedGrantIds}
           onToggleSave={(grant) => toggleSavedGrant(grant.id)}
@@ -390,6 +434,7 @@ export default function DashboardScreen() {
       >
         <GrantDetailModalSheet
           grant={selectedGrant}
+          initialTab={detailTab}
           onApply={applyGrant}
           saved={Boolean(selectedGrant && savedGrantIds.includes(selectedGrant.id))}
           onToggleSave={(grant) => toggleSavedGrant(grant.id)}
@@ -463,6 +508,7 @@ const styles = StyleSheet.create({
     gap: SPACING.sm,
   },
   profile: { alignSelf: 'center', flexShrink: 1 },
+  showAllRight: { marginLeft: 'auto' },
   footer: {
     alignItems: 'center',
     justifyContent: 'center',

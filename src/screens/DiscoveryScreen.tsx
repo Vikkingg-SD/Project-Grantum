@@ -1,5 +1,4 @@
 import { SourceSuggestions } from '@/components/organisms/SourceSuggestions';
-import { useProfileReadiness } from '@/hooks/useProfileReadiness';
 import { useRouter } from 'expo-router';
 import React, { useCallback, useMemo, useState } from 'react';
 import { View, StyleSheet } from 'react-native';
@@ -15,18 +14,26 @@ import { AppButton } from '@/components/atoms/AppButton';
 import { AppInput } from '@/components/atoms/AppInput';
 import Filter from 'lucide-react-native/icons/funnel';
 import { IconButton } from '@/components/atoms/IconButton';
-import { CenteredHeading } from '@/components/molecules/CenteredHeading';
 import { useTheme } from '@/hooks/useTheme';
 import { useLayoutMetrics } from '@/hooks/useLayoutMetrics';
 import { PressableBadge } from '@/components/molecules/PressableBadge';
 import { FilterFieldGroup } from '@/components/molecules/FilterFieldGroup';
 import { GrantDiscoveryGrid } from '@/components/organisms/GrantDiscoveryGrid';
-import { GrantDetailModalSheet } from '@/components/organisms/GrantDetailModalSheet';
+import {
+  GrantDetailModalSheet,
+  type GrantDetailTab,
+} from '@/components/organisms/GrantDetailModalSheet';
 import { WorkspaceStudioBar } from '@/components/organisms/WorkspaceStudioBar';
 import { useGrants } from '@/api/hooks/useGrants';
+import { useDashboardSummary } from '@/api/hooks/useDashboardSummary';
+import { DEFAULT_REQUIRED_SECTIONS } from '@/config/constants';
+import { ENV } from '@/config/env';
 import { useDiscoveryFilterStore } from '@/store/useDiscoveryFilterStore';
+import { useWorkbenchStore } from '@/store/useWorkbenchStore';
 import { useWorkspaceStore } from '@/store/useWorkspaceStore';
+import { resolveActiveDashboardDraft } from '@/utils/dashboardStats';
 import { filterGrants, type GrantFilters } from '@/utils/filters';
+import { evaluateGrantMatch } from '@/utils/grantMatching';
 import { matchTier } from '@/utils/scoring';
 import { RADIUS, SPACING } from '@/config/theme';
 import type { Grant } from '@/types/grant';
@@ -40,7 +47,6 @@ const TEAM_SIZE_OPTIONS = ['1-3', '4-10', '11+'];
 export default function DiscoveryScreen() {
   const navigation = useAppNavigation();
   const router = useRouter();
-  const profileReadiness = useProfileReadiness();
   const { mobile } = useLayoutMetrics();
   const wide = !mobile;
   const theme = useTheme();
@@ -63,12 +69,19 @@ export default function DiscoveryScreen() {
   const toggleSavedOnly = useDiscoveryFilterStore((state) => state.toggleSavedOnly);
   const resetFilters = useDiscoveryFilterStore((state) => state.reset);
 
+  const workspace = useWorkspaceStore((state) => state.workspace);
+  const storeActiveProjectId = useWorkspaceStore((state) => state.activeProjectId);
+  const profileAudits = useWorkspaceStore((state) => state.profileAudits);
+  const activeChosenApplicationId = useWorkspaceStore((state) => state.activeChosenApplicationId);
   const savedGrantIds = useWorkspaceStore((state) => state.savedGrantIds);
   const toggleSavedGrant = useWorkspaceStore((state) => state.toggleSavedGrant);
   const recordGrantVisit = useWorkspaceStore((state) => state.recordGrantVisit);
   const selectActiveApplication = useWorkspaceStore((state) => state.selectActiveApplication);
+  const workbenchMap = useWorkbenchStore((state) => state.work);
+  const summary = useDashboardSummary();
 
   const [selectedGrant, setSelectedGrant] = useState<Grant | null>(null);
+  const [detailTab, setDetailTab] = useState<GrantDetailTab>('overview');
   const grants = useGrants({ q: query, region: regions, category: categories });
   const visibleGrants = useMemo(
     () =>
@@ -178,6 +191,42 @@ export default function DiscoveryScreen() {
     useWorkAttempt(useActiveGrantId());
   const ensureWorkSlot = useWorkspaceStore((state) => state.ensureWorkSlot);
 
+  const resolvedProject = useMemo(
+    () =>
+      workspace.projects.find((item) => item.id === (storeActiveProjectId || activeProjectId)) ??
+      workspace.projects[0],
+    [activeProjectId, storeActiveProjectId, workspace.projects]
+  );
+  const resolvedRevision = useMemo(
+    () => workspace.revisions.find((rev) => rev.id === resolvedProject?.currentRevisionId),
+    [resolvedProject?.currentRevisionId, workspace.revisions]
+  );
+  const resolvedAudit = resolvedProject ? profileAudits[resolvedProject.id] : undefined;
+
+  const matchScores = useMemo(() => {
+    const map: Record<string, number | null> = {};
+    for (const grant of visibleGrants) {
+      map[grant.id] = evaluateGrantMatch(
+        grant,
+        resolvedProject,
+        resolvedRevision,
+        resolvedAudit
+      ).computedScore;
+    }
+    return map;
+  }, [resolvedAudit, resolvedProject, resolvedRevision, visibleGrants]);
+
+  const activeDraft = useMemo(() => {
+    if (ENV.DATA_SOURCE === 'api') return summary.data?.activeDraft ?? null;
+    return resolveActiveDashboardDraft({
+      workspace,
+      workbenchMap,
+      activeChosenApplicationId,
+      grants: grants.data ?? [],
+      defaultRequiredSections: DEFAULT_REQUIRED_SECTIONS,
+    });
+  }, [activeChosenApplicationId, grants.data, summary.data?.activeDraft, workbenchMap, workspace]);
+
   const openDraftById = useCallback(
     (grantId: string, projectId = activeProjectId) => {
       const attempt =
@@ -191,27 +240,33 @@ export default function DiscoveryScreen() {
     [activeApplication, activeProjectId, ensureWorkSlot, navigation, selectActiveApplication]
   );
   const handleSelectGrant = useCallback(
-    (grant: Grant) => {
-      recordGrantVisit(grant.id, grant.matchPct);
+    (grant: Grant, tab: GrantDetailTab = 'overview') => {
+      recordGrantVisit(grant.id, matchScores[grant.id] ?? 0);
+      setDetailTab(tab);
       setSelectedGrant(grant);
     },
-    [recordGrantVisit]
+    [matchScores, recordGrantVisit]
+  );
+  const handleCompareGrant = useCallback(
+    (grant: Grant) => handleSelectGrant(grant, 'compare'),
+    [handleSelectGrant]
   );
   const openDraft = useCallback((grant: Grant) => openDraftById(grant.id), [openDraftById]);
 
   const filterSummaryText = (() => {
-    const countLabel = `${visibleGrants.length} ${visibleGrants.length === 1 ? 'opportunity' : 'opportunities'}`;
-    if (regions.length + categories.length === 0 && !savedOnly && !query.trim() && grants.data) {
-      return `Showing ${visibleGrants.length} of ${grants.data.length} opportunities · ${activeFilterCount} ${activeFilterCount === 1 ? 'filter' : 'filters'} active`;
-    }
-    const parts = [countLabel];
+    const parts: string[] = [];
     if (activeFilterCount > 0) {
       parts.push(`${activeFilterCount} ${activeFilterCount === 1 ? 'filter' : 'filters'} active`);
     }
     if (query.trim()) {
       parts.push(`search "${query.trim()}"`);
     }
-    return parts.join(' · ');
+    if (visibleGrants.length === 0) {
+      parts.push('0 matches');
+    } else if (savedOnly) {
+      parts.push(`${visibleGrants.length} saved`);
+    }
+    return parts.join(' · ') || 'Filtered results';
   })();
 
   return (
@@ -221,44 +276,43 @@ export default function DiscoveryScreen() {
           <AppText variant="h1" align="center" style={styles.title}>
             Find your next opportunity
           </AppText>
-          {profileReadiness ? (
+          {activeDraft ? (
             <PressableBadge
-              label={`Project Profile ${profileReadiness?.score ?? 0}% Done`}
-              actionLabel="Open project profile"
-              onPress={() => router.push('/project-profile')}
+              testID="discovery-active-application-badge"
+              label={`${activeDraft.title} · ${activeDraft.completionPct}% done`}
+              actionLabel="Continue chosen application"
+              onPress={() => openDraftById(activeDraft.grantId)}
               style={styles.centerBadge}
-              variant={matchTier(profileReadiness?.score ?? 0)}
+              variant={matchTier(activeDraft.completionPct)}
             />
           ) : null}
         </View>
         <WorkspaceStudioBar mode="dashboard" />
-        <AppInput
-          accessibilityLabel="Search the grant index"
-          placeholder="Search grants"
-          value={query}
-          onChangeText={setQuery}
-          returnKeyType="search"
-        />
-        <CenteredHeading
-          title={
-            grants.isFetching
-              ? 'Updating opportunities...'
-              : `${visibleGrants.length} ${visibleGrants.length === 1 ? 'opportunity' : 'opportunities'}`
-          }
-          variant="caption"
-          color="muted"
-          leading={
-            !wide ? (
-              <IconButton
-                label={`Filter grants${activeFilterCount ? ` (${activeFilterCount} active)` : ''}`}
-                expanded={filtersOpen}
-                active={filtersOpen || activeFilterCount > 0}
-                onPress={() => setFiltersOpen(!filtersOpen)}
-                icon={<Filter size={SPACING.lg} color={theme.textMuted} />}
-              />
-            ) : undefined
-          }
-        />
+        <View style={styles.searchRow}>
+          {!wide ? (
+            <IconButton
+              label={`Filter grants${activeFilterCount ? ` (${activeFilterCount} active)` : ''}`}
+              expanded={filtersOpen}
+              active={filtersOpen || activeFilterCount > 0}
+              onPress={() => setFiltersOpen(!filtersOpen)}
+              icon={<Filter size={SPACING.lg} color={theme.textMuted} />}
+            />
+          ) : null}
+          <View style={styles.searchInputWrap}>
+            <AppInput
+              accessibilityLabel="Search the grant index"
+              placeholder="Search grants"
+              value={query}
+              onChangeText={setQuery}
+              returnKeyType="search"
+            />
+          </View>
+        </View>
+        {grants.isFetching ? (
+          <AppText variant="caption" color="muted" align="center">
+            Updating opportunities...
+          </AppText>
+        ) : null}
         <SourceSuggestions />
         {hasActiveSearchOrFilters ? (
           <View
@@ -365,7 +419,9 @@ export default function DiscoveryScreen() {
             ) : (
               <GrantDiscoveryGrid
                 grants={visibleGrants}
-                onSelect={handleSelectGrant}
+                matchScores={matchScores}
+                onSelect={(grant) => handleSelectGrant(grant, 'overview')}
+                onCompare={handleCompareGrant}
                 onApply={openDraft}
                 activeFilters={activeFilters}
                 savedGrantIds={savedGrantIds}
@@ -382,6 +438,7 @@ export default function DiscoveryScreen() {
       >
         <GrantDetailModalSheet
           grant={selectedGrant}
+          initialTab={detailTab}
           onApply={openDraft}
           saved={Boolean(selectedGrant && savedGrantIds.includes(selectedGrant.id))}
           onToggleSave={(grant) => toggleSavedGrant(grant.id)}
@@ -399,6 +456,8 @@ const styles = StyleSheet.create({
   title: { width: '100%' },
   pageHeading: { alignItems: 'center', gap: SPACING.sm },
   centerBadge: { alignSelf: 'center' },
+  searchRow: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm },
+  searchInputWrap: { flex: 1, minWidth: 0 },
   columns: { flexDirection: 'row', alignItems: 'flex-start' },
   heading: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: SPACING.sm },
   filters: { width: '30%' },

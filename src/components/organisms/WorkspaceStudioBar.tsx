@@ -55,8 +55,11 @@ export function WorkspaceStudioBar({ mode = 'full' }: WorkspaceStudioBarProps) {
   const activeProjectId = context.projectId;
   const projectRoles = useWorkspaceStore((state) => state.projectRoles);
   const profileAudits = useWorkspaceStore((state) => state.profileAudits);
+  const activeChosenApplicationId = useWorkspaceStore((state) => state.activeChosenApplicationId);
+  const hasUserWorkspaceAction = useWorkspaceStore((state) => state.hasUserWorkspaceAction);
   const persistenceStatus = useWorkspaceStore((state) => state.persistenceStatus);
   const setActiveProject = useWorkspaceStore((state) => state.setActiveProject);
+  const selectActiveApplication = useWorkspaceStore((state) => state.selectActiveApplication);
   const ensureWorkSlot = useWorkspaceStore((state) => state.ensureWorkSlot);
   const createWorkAttempt = useWorkspaceStore((state) => state.createWorkAttempt);
   const grantsQuery = useGrants();
@@ -95,6 +98,17 @@ export function WorkspaceStudioBar({ mode = 'full' }: WorkspaceStudioBarProps) {
     work.auditedSignature ||
     (work.auditHistory && work.auditHistory.length > 0)
   );
+
+  const hasDraftEditsOrAudit = Boolean(
+    isScanned ||
+    work.sections.some((section) => section.text.trim().length > 0) ||
+    localDraft.contentRevision > 0
+  );
+  const showStatusBadge =
+    persistenceStatus === 'saving' ||
+    (mode === 'dashboard'
+      ? Boolean(activeChosenApplicationId) && (hasUserWorkspaceAction || hasDraftEditsOrAudit)
+      : hasUserWorkspaceAction || Boolean(activeChosenApplicationId) || hasDraftEditsOrAudit);
 
   const badgeLabel =
     persistenceStatus === 'saving' ? 'Saving…' : isScanned ? 'Saved' : 'In Drafting';
@@ -138,6 +152,7 @@ export function WorkspaceStudioBar({ mode = 'full' }: WorkspaceStudioBarProps) {
   const handleSelectGrant = (nextGrantId: string, nextAttemptId?: string) => {
     const nextId =
       nextAttemptId ?? (canEdit ? ensureWorkSlot(activeProjectId, nextGrantId).id : undefined);
+    if (nextId) selectActiveApplication(nextId);
     setLastGrantId(nextGrantId);
     setSwitcherOpen(false);
     if (pathname === '/form-templates') {
@@ -195,11 +210,13 @@ export function WorkspaceStudioBar({ mode = 'full' }: WorkspaceStudioBarProps) {
           expanded={switcherOpen}
           onPress={() => setSwitcherOpen((open) => !open)}
         />
-        <StatusBadge
-          testID="workspace-studio-status-badge"
-          label={badgeLabel}
-          variant={badgeVariant}
-        />
+        {showStatusBadge ? (
+          <StatusBadge
+            testID="workspace-studio-status-badge"
+            label={badgeLabel}
+            variant={badgeVariant}
+          />
+        ) : null}
       </View>
 
       {switcherOpen && (

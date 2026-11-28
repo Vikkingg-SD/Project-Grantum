@@ -72,21 +72,24 @@ try {
     await page.getByRole('button', { name: 'Bounty Hunt', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Bounty Hunt', exact: true });
     await expect(dialog).toBeVisible();
-    await dialog.getByRole('button', { name: 'Submit for Bounty Hunt', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Submit For Bounty', exact: true }).click();
     const title = dialog.getByRole('textbox', { name: 'Source title (required)', exact: true });
     await expect(title).toHaveAttribute('aria-invalid', 'true');
     await title.fill('Official funding opportunities');
     await dialog
       .getByRole('textbox', { name: 'Official source URL (required)', exact: true })
-      .fill('https://foundation.org/funding');
+      .fill('https://foundation.org/grants/funding');
     const confirmedLink = dialog.getByTestId('confirmed-source-link');
     await expect(confirmedLink).toBeVisible();
-    await expect(confirmedLink).toHaveAttribute('href', 'https://foundation.org/funding');
+    await expect(confirmedLink).toHaveAttribute('href', 'https://foundation.org/grants/funding');
     await expect(confirmedLink).toHaveAttribute('rel', /noopener/);
     await expect(confirmedLink).toHaveAttribute('rel', /noreferrer/);
+    await dialog.getByTestId('bounty-region-select').getByRole('button').first().click();
+    await dialog.getByRole('button', { name: 'Global', exact: true }).click();
+    await dialog.getByTestId('bounty-city-select').getByRole('button').first().click();
     await dialog
-      .getByRole('textbox', { name: 'Location / region (required)', exact: true })
-      .fill('Global');
+      .getByRole('button', { name: 'Worldwide — No geographic restriction', exact: true })
+      .click();
     await dialog.getByRole('button', { name: 'Use Not published', exact: true }).click();
     await dialog
       .getByRole('textbox', { name: 'Mission (required)', exact: true })
@@ -94,7 +97,7 @@ try {
     await dialog
       .getByRole('textbox', { name: 'What Grantum should also note (required)', exact: true })
       .fill('Requires institutional lead');
-    await dialog.getByRole('button', { name: 'Submit for Bounty Hunt', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Submit For Bounty', exact: true }).click();
     await expect(dialog).toBeHidden();
     await expect(page.getByText('Official funding opportunities', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Bounty Hunt', exact: true }).click();
