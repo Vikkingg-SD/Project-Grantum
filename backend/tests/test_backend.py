@@ -116,11 +116,67 @@ def test_verified_session_and_suspension(app, identities):
     assert api(app, "GET", "/auth/me", first).status_code == 401
     account = onboarding(app, first)
     assert account == onboarding(app, first)
-    assert api(app, "POST", "/auth/onboarding", first).json["isOnboarded"]
+    assert not account["isOnboarded"] and not account["profileCompleted"]
     settings = api(app, "PATCH", "/auth/me", first, {"displayName": "Test Applicant"})
     assert settings.json["displayName"] == "Test Applicant"
     update_account(first["localId"], suspended=True)
     assert api(app, "GET", "/projects", first).status_code == 403
+
+
+def test_given_signup_when_completed_concurrently_then_only_one_starter_project(app, identities):
+    first, stranger = identities
+    onboarding(app, first)
+    assert api(app, "GET", "/auth/onboarding/presets").json == {
+        "projectTypes": ["Startup", "NGO", "R&D"],
+        "projectRoles": ["Founder", "Co-Founder", "Member"],
+    }
+    starter = {"name": "Community archive", "projectType": "NGO", "projectRole": "Member"}
+    assert api(app, "POST", "/auth/onboarding", first, {"project": starter}).status_code == 422
+    for field, value in [("projectRole", "owner"), ("projectType", "Other"), ("name", "  ")]:
+        response = api(
+            app,
+            "POST",
+            "/auth/onboarding",
+            first,
+            {"displayName": "Ren", "project": {**starter, field: value}},
+        )
+        assert response.status_code == 422
+    assert not api(app, "GET", "/auth/me", first).json["profileCompleted"]
+    assert api(app, "GET", "/projects", first).json == []
+    assert api(app, "POST", "/auth/onboarding", payload={"project": starter}).status_code == 401
+
+    def finish(_):
+        return api(
+            app, "POST", "/auth/onboarding", first, {"displayName": " Ren ", "project": starter}
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(finish, range(2)))
+    assert all(response.status_code == 200 for response in results)
+    member = onboarding(app, first)
+    assert member["isOnboarded"] and member["profileCompleted"] and member["displayName"] == "Ren"
+    (workspace,) = api(app, "GET", "/projects", first).json
+    assert all(workspace[key] == value for key, value in starter.items())
+    assert workspace["role"] == "owner"
+    assert api(app, "GET", f"/projects/{workspace['id']}/revisions", first).json[0]["version"] == 1
+    onboarding(app, stranger)
+    assert api(app, "GET", "/projects", stranger).json == []
+
+
+def test_given_partial_profile_when_returning_then_resumes_project_setup(app, identities):
+    first, _ = identities
+    onboarding(app, first)
+    personal = api(app, "PATCH", "/auth/me", first, {"displayName": "New nickname"})
+    assert personal.json["profileCompleted"] and not personal.json["isOnboarded"]
+    assert onboarding(app, first) == personal.json
+    response = api(
+        app,
+        "POST",
+        "/auth/onboarding",
+        first,
+        {"project": {"name": "Research team", "projectType": "R&D", "projectRole": "Co-Founder"}},
+    )
+    assert response.json["isOnboarded"] and response.json["displayName"] == "New nickname"
 
 
 def test_isolated_attempts_and_stale_edits(app, identities):

@@ -32,6 +32,7 @@ class Account(Base):
     subject: Mapped[str] = mapped_column(String(128), unique=True)
     display_name: Mapped[str] = mapped_column(String(120))
     onboarded: Mapped[bool] = mapped_column(Boolean, default=False)
+    profile_completed: Mapped[bool] = mapped_column(Boolean, server_default="false")
     suspended: Mapped[bool] = mapped_column(Boolean, default=False)
     staff: Mapped[bool] = mapped_column(Boolean, default=False)
     analytics_opt_in: Mapped[bool] = mapped_column(Boolean, server_default="false")
@@ -54,6 +55,7 @@ class Project(Base):
     description: Mapped[str] = mapped_column(Text, default="")
     region: Mapped[str] = mapped_column(String(120), default="")
     legal_entity: Mapped[str] = mapped_column(String(120), default="")
+    project_type: Mapped[str | None] = mapped_column(String(12))
     archived: Mapped[bool] = mapped_column(Boolean, default=False)
     version: Mapped[int] = mapped_column(Integer, default=1)
 
@@ -65,6 +67,7 @@ class Membership(Base):
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), primary_key=True)
     account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), primary_key=True, index=True)
     role: Mapped[str] = mapped_column(String(12))
+    project_role: Mapped[str | None] = mapped_column(String(12))
 
 
 class ProjectRevision(Base):

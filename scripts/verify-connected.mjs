@@ -10,7 +10,9 @@ import { chromium, expect } from '@playwright/test';
 const require = createRequire(import.meta.url);
 const backend = 'http://127.0.0.1:5050';
 const auth = 'http://127.0.0.1:59099';
-const site = 'http://localhost:8081';
+const webPort = process.env.GRANTUM_CONNECTED_WEB_PORT || '8081';
+assert(/^\d{4,5}$/.test(webPort) && Number(webPort) <= 65535, 'Valid local Metro port');
+const site = 'http://127.0.0.1:' + webPort;
 const output = process.env.GRANTUM_CONNECTED_ARTIFACTS;
 const checks = [];
 const diagnostics = [];
@@ -25,6 +27,7 @@ const env = {
   EXPO_PUBLIC_FIREBASE_PROJECT_ID: 'demo-grantum-local',
   EXPO_PUBLIC_FIREBASE_EMULATOR_ORIGIN: auth,
   EXPO_PUBLIC_FIREBASE_API_KEY: 'demo-grantum-local',
+  GRANTUM_ALLOWED_ORIGINS: site,
 };
 
 function start(command, args, name, cwd = process.cwd()) {
@@ -59,20 +62,22 @@ async function awaitService(url, service, timeoutMs = 60000) {
   throw new Error('Timed out waiting for ' + url + ' ' + JSON.stringify(service?.()));
 }
 
-async function credentials() {
-  const password = randomUUID();
-  const email = randomUUID() + '@example.test';
+async function emailIdentity(email, password, method) {
   const response = await fetch(
-    auth + '/identitytoolkit.googleapis.com/v1/accounts:signUp?key=demo-grantum-local',
+    auth + '/identitytoolkit.googleapis.com/v1/accounts:' + method + '?key=demo-grantum-local',
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password, returnSecureToken: true }),
     }
   );
-  assert(response.ok, 'Firebase emulator account creation');
+  assert(response.ok, 'Firebase emulator ' + method);
   const identity = await response.json();
   return { password, email, token: identity.idToken };
+}
+
+function credentials() {
+  return emailIdentity(randomUUID() + '@example.test', randomUUID(), 'signUp');
 }
 
 async function requestApi(route, token, method = 'GET', body) {
@@ -92,7 +97,7 @@ async function staffFixture(projectPython) {
     'import os, sys, psycopg',
     'from sqlalchemy.engine import make_url',
     'from manage import environment, load',
-    "values = environment(load()) if os.name == 'nt' else os.environ",
+    "values = environment(load(), 'grantum_test') if os.name == 'nt' else os.environ",
     "url = make_url(values['GRANTUM_MIGRATION_URL'])",
     "assert values['GRANTUM_MODE'] == 'local'",
     "assert (url.host, url.port) == ('127.0.0.1', 55432)",
@@ -129,17 +134,103 @@ function button(page, name) {
 
 async function signIn(page, value, url = site) {
   await page.goto(url, { timeout: 150000 });
-  await expect(page.getByRole('heading', { name: 'Sign in to your workspace' })).toBeVisible({
-    timeout: 150000,
+  await expect(button(page, 'Sign in')).toBeVisible({ timeout: 150000 });
+  await button(page, 'Sign in').click();
+  await page.getByLabel('Email address', { exact: true }).fill(value.email);
+  await page.getByLabel('Password', { exact: true }).fill(value.password);
+  await button(page, 'Sign in with email').click();
+  const profile = button(page, 'Save profile');
+  await expect(profile.or(button(page, 'My Works')).first()).toBeVisible({ timeout: 45000 });
+  if (await profile.isVisible()) {
+    await page.getByLabel('Nickname', { exact: true }).fill('Local collaborator');
+    await profile.click();
+    await fillProject(page, 'Collaborator project', 'NGO', 'Member');
+    await button(page, 'Save project profile').click();
+  }
+  await expect(button(page, 'My Works')).toBeVisible({ timeout: 30000 });
+}
+
+async function fillProject(page, name, type, role) {
+  await page.getByLabel('Project name', { exact: true }).fill(name);
+  await button(page, type).click();
+  await button(page, role).click();
+}
+
+async function startSignup(page) {
+  await page.goto(site, { timeout: 150000 });
+  await expect(button(page, 'Get started')).toBeVisible({ timeout: 150000 });
+  await button(page, 'Get started').click();
+  await expect(page).toHaveURL(/\/signup$/);
+  await expect(page.getByRole('heading', { name: 'Create your Grantum account' })).toBeVisible();
+  await expect(page.getByLabel('Password', { exact: true })).toHaveAccessibleDescription(
+    'Use at least 6 characters.'
+  );
+}
+
+async function googleOnboarding(browser) {
+  const context = await browser.newContext({
+    viewport: { width: 320, height: 812 },
+    colorScheme: 'dark',
   });
-  await page.getByLabel('Test account email', { exact: true }).fill(value.email);
-  await page.getByLabel('Test account password', { exact: true }).fill(value.password);
-  await button(page, 'Sign in to local Grantum').click();
-  const tour = button(page, 'Set up my workspace');
-  const workspace = button(page, 'My Works');
-  await expect(tour.or(workspace).last()).toBeVisible({ timeout: 45000 });
-  if (await tour.isVisible()) await tour.click();
-  await expect(workspace).toBeVisible({ timeout: 30000 });
+  // The Firebase Emulator binds its popup controls after this optional CDN script.
+  await context.route('https://unpkg.com/material-components-web@10/**', (route) => route.abort());
+  const page = await context.newPage();
+  inspect(page);
+  await startSignup(page);
+  await expect(button(page, 'R&D')).toBeVisible();
+  await expect(button(page, 'Create account')).toBeDisabled();
+  await capture(page, 'onboarding-signup-320-dark.png');
+  await button(page, 'Create account').scrollIntoViewIfNeeded();
+  await capture(page, 'onboarding-signup-actions-320-dark.png');
+  assert(
+    await page.evaluate(
+      () => globalThis.document.documentElement.scrollWidth <= globalThis.innerWidth + 1
+    )
+  );
+
+  const pendingPopup = Promise.race([
+    page.waitForEvent('popup'),
+    page
+      .getByRole('alert')
+      .first()
+      .waitFor({ state: 'visible' })
+      .then(async () => {
+        throw new Error(
+          (await page.getByRole('alert').first().textContent()) ?? 'Google sign-in failed'
+        );
+      }),
+  ]);
+  await button(page, 'Sign in with Google').click();
+  const popup = await pendingPopup;
+  await popup.waitForLoadState('load');
+  const popupErrors = [];
+  popup.on('pageerror', (error) => popupErrors.push(error.message.split('\n')[0]));
+  context.on('dialog', async (dialog) => {
+    popupErrors.push(dialog.message());
+    await dialog.dismiss();
+  });
+  await popup.getByRole('button', { name: 'Add new account' }).click();
+  await popup.locator('#email-input').fill(randomUUID() + '@example.test');
+  await popup.locator('#sign-in').click();
+  await expect(page.getByRole('heading', { name: 'Complete profile', exact: true }))
+    .toBeVisible({ timeout: 15000 })
+    .catch((error) => {
+      throw new Error('Firebase emulator popup: ' + popupErrors.join(', '), { cause: error });
+    });
+  await capture(page, 'onboarding-google-profile-320-dark.png');
+  await page.getByLabel('Nickname', { exact: true }).fill('Connected researcher');
+  await button(page, 'Save profile').click();
+  await expect(page.getByRole('heading', { name: 'Complete project profile first' })).toBeVisible();
+  await expect(page.getByLabel('Project name', { exact: true })).toBeFocused();
+  await fillProject(page, 'Research project', 'R&D', 'Co-Founder');
+  await capture(page, 'onboarding-google-project-320-dark.png');
+  await button(page, 'Save project profile').click();
+  await expect(page.getByRole('heading', { name: 'Welcome, Connected researcher' })).toBeVisible();
+  await choose(page, 'Project Profile');
+  await button(page, 'Research project').click();
+  await expect(page.getByText(/Project type · R&D/)).toBeVisible();
+  await expect(page.getByText(/Your role · Co-Founder/)).toBeVisible();
+  await context.close();
 }
 
 async function choose(page, tab, heading = tab) {
@@ -170,9 +261,22 @@ try {
   const projectPython =
     process.platform === 'win32' ? 'backend/.venv/Scripts/python.exe' : 'backend/.venv/bin/python';
   const apiArgs =
-    process.platform === 'win32' ? ['backend/manage.py', 'serve'] : ['-m', 'grantum_api.serve'];
-  const apiDir = process.platform === 'win32' ? process.cwd() : path.resolve('backend');
-  const api = start(path.resolve(projectPython), apiArgs, 'Flask', apiDir);
+    process.platform === 'win32'
+      ? [
+          '-c',
+          [
+            'import os',
+            'from manage import environment, load, TEST_DATABASE',
+            'local = environment(load(), TEST_DATABASE)',
+            "local['GRANTUM_ALLOWED_ORIGINS'] = os.environ['GRANTUM_ALLOWED_ORIGINS']",
+            'os.environ.update(local)',
+            'from grantum_api import create_app',
+            'from waitress import serve',
+            "serve(create_app(), host='127.0.0.1', port=5050, threads=4)",
+          ].join('\n'),
+        ]
+      : ['-m', 'grantum_api.serve'];
+  const api = start(path.resolve(projectPython), apiArgs, 'Flask', path.resolve('backend'));
   await awaitService(backend + '/readyz', api);
   const metro = start(
     process.execPath,
@@ -185,28 +289,45 @@ try {
       '--max-workers',
       '1',
       '--port',
-      '8081',
+      webPort,
     ],
     'Metro'
   );
   await awaitService(site + '/status', metro, 120000);
-  const account = await credentials();
   browser = await chromium.launch();
   const desktop = await browser.newContext({
     viewport: { width: 1440, height: 900 },
+    colorScheme: 'light',
     acceptDownloads: true,
   });
   const page = await desktop.newPage();
   inspect(page);
-  await signIn(page, account);
-  checks.push('Firebase authentication and server account onboarding');
+  await startSignup(page);
+  await expect(button(page, 'Startup')).toBeVisible();
+  await capture(page, 'onboarding-signup-1440-light.png');
+  const email = randomUUID() + '@example.test';
+  const password = randomUUID();
+  await page.getByLabel('Email address', { exact: true }).fill('not-an-email');
+  await page.getByLabel('Password', { exact: true }).fill(password);
+  await page.getByLabel('Nickname', { exact: true }).fill('Grant applicant');
+  await fillProject(page, 'Connected verification project', 'Startup', 'Founder');
+  await button(page, 'Create account').click();
+  await expect(page.getByText('Enter a valid email address.', { exact: true })).toBeVisible();
+  await page.getByLabel('Email address', { exact: true }).fill(email);
+  await button(page, 'Create account').click();
+  await expect(page.getByRole('heading', { name: 'Welcome, Grant applicant' })).toBeVisible({
+    timeout: 30000,
+  });
+  const account = await emailIdentity(email, password, 'signInWithPassword');
+  const starter = await requestApi('/projects', account.token);
+  assert.equal(starter.length, 1);
+  assert.equal(starter[0].projectType, 'Startup');
+  assert.equal(starter[0].projectRole, 'Founder');
+  await googleOnboarding(browser);
+  checks.push('Email signup, validation, persisted starter project and Google emulator onboarding');
 
   await choose(page, 'Project Profile');
-  await page.getByLabel('Project name', { exact: true }).fill('Connected verification project');
-  await page
-    .getByLabel('Project description', { exact: true })
-    .fill('A project persisted in the isolated PostgreSQL database.');
-  await button(page, 'Create project').click();
+  await button(page, 'Connected verification project').click();
   await expect(
     page.getByRole('heading', { name: 'Connected verification project' }).last()
   ).toBeVisible();
@@ -401,7 +522,9 @@ try {
   );
 
   await button(page, 'Sign out').click();
-  await expect(page.getByRole('heading', { name: 'Sign in to your workspace' })).toBeVisible();
+  await expect(button(page, 'Get started')).toBeVisible();
+  await signIn(page, account);
+  await expect(page.getByRole('heading', { name: 'Welcome, Connected applicant' })).toBeVisible();
   assert.equal(await page.getByLabel('Mission', { exact: true }).count(), 0);
   assert.deepEqual(diagnostics, []);
   process.stdout.write(JSON.stringify({ status: 'PASS', checks, diagnostics }, null, 2) + '\n');

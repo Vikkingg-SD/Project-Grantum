@@ -24,6 +24,21 @@ class AccountSettings(Payload):
     analyticsOptIn: bool | None = None
 
 
+ProjectType = Literal["Startup", "NGO", "R&D"]
+ProjectRole = Literal["Founder", "Co-Founder", "Member"]
+
+
+class StarterProject(Payload):
+    name: Title
+    projectType: ProjectType
+    projectRole: ProjectRole
+
+
+class OnboardingPayload(Payload):
+    displayName: Title | None = None
+    project: StarterProject
+
+
 class ProjectPayload(Payload):
     name: Title
     description: str = Field(default="", max_length=8000)

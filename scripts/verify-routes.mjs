@@ -453,7 +453,7 @@ try {
     await visible('Give every requirement a place in your draft.');
     await page.getByRole('button', { name: 'Next', exact: true }).click();
     await visible('Check your sections before the final review.');
-    await page.getByRole('button', { name: 'Get started', exact: true }).click();
+    await page.getByRole('button', { name: 'Explore sample workspace', exact: true }).click();
     await page.waitForURL(url('1', 'dashboard'));
     await visible('Welcome back, Alex.');
     await expect(page.getByRole('button', { name: 'Go back', exact: true })).toBeDisabled();

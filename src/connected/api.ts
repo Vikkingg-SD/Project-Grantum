@@ -19,16 +19,27 @@ export type Session = {
   displayName: string;
   staff: boolean;
   isOnboarded: boolean;
+  profileCompleted: boolean;
   analyticsAvailable: boolean;
   analyticsOptIn: boolean;
 };
+export type StarterProject = { name: string; projectType: string; projectRole: string };
+export type OnboardingInput = { displayName?: string; project: StarterProject };
+type OnboardingPresets = { projectTypes: string[]; projectRoles: string[] };
 export type ProjectInput = {
   name: string;
   description: string;
   region: string;
   legalEntity: string;
 };
-export type Project = ProjectInput & { id: string; archived: boolean; version: number; role: Role };
+export type Project = ProjectInput & {
+  id: string;
+  archived: boolean;
+  version: number;
+  role: Role;
+  projectType: string | null;
+  projectRole: string | null;
+};
 export type ProjectRevision = {
   version: number;
   summary: string;
@@ -135,6 +146,24 @@ function checkAttempt(value: Attempt) {
   );
 }
 
+function checkSession(row: Session) {
+  return (
+    typeof row.id === 'string' &&
+    typeof row.staff === 'boolean' &&
+    typeof row.displayName === 'string' &&
+    typeof row.isOnboarded === 'boolean' &&
+    typeof row.profileCompleted === 'boolean'
+  );
+}
+
+function checkOptions(values: string[]) {
+  return (
+    Array.isArray(values) &&
+    values.length > 0 &&
+    values.every((value) => typeof value === 'string' && value.trim().length > 0)
+  );
+}
+
 export function connectedApi(user?: User) {
   const options = apiClientOptions();
   const local =
@@ -152,13 +181,21 @@ export function connectedApi(user?: User) {
       request<T>('/api/v1' + route, { method: 'PATCH', body }),
     remove: (route: string) => request<void>('/api/v1' + route, { method: 'DELETE' }),
     session: async () =>
+      validate(await request<Session>('/api/v1/auth/session', { method: 'POST' }), checkSession),
+    onboardingPresets: async () =>
       validate(
-        await request<Session>('/api/v1/auth/session', { method: 'POST' }),
-        (row) =>
-          typeof row.id === 'string' &&
-          typeof row.staff === 'boolean' &&
-          typeof row.displayName === 'string' &&
-          typeof row.isOnboarded === 'boolean'
+        await request<OnboardingPresets>('/api/v1/auth/onboarding/presets', { public: true }),
+        (row) => checkOptions(row.projectTypes) && checkOptions(row.projectRoles)
+      ),
+    saveNickname: async (displayName: string) =>
+      validate(
+        await request<Session>('/api/v1/auth/me', { method: 'PATCH', body: { displayName } }),
+        checkSession
+      ),
+    finishOnboarding: async (input: OnboardingInput) =>
+      validate(
+        await request<Session>('/api/v1/auth/onboarding', { method: 'POST', body: input }),
+        checkSession
       ),
     attempt: async (id: string) =>
       validate(await request<Attempt>('/api/v1/attempts/' + encodeURIComponent(id)), checkAttempt),

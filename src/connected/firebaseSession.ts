@@ -29,7 +29,14 @@ export function grantumAuth() {
   const name = 'grantum-connected';
   const app =
     getApps().find((item) => item.name === name) ??
-    initializeApp({ apiKey: apiKey || 'demo-grantum-local', authDomain, projectId }, name);
+    initializeApp(
+      {
+        apiKey: apiKey || 'demo-grantum-local',
+        authDomain: localAuthOrigin ? new URL(localAuthOrigin).hostname : authDomain,
+        projectId,
+      },
+      name
+    );
   auth = initializeAuth(app, { persistence: inMemoryPersistence });
   if (localAuthOrigin) connectAuthEmulator(auth, localAuthOrigin, { disableWarnings: true });
   return auth;

@@ -1,5 +1,6 @@
 import json
 from hashlib import sha256
+from typing import get_args
 
 from flask import Blueprint, abort, current_app, g, request
 from sqlalchemy import or_, select
@@ -9,7 +10,10 @@ from .analytics import discard_pending
 from .contracts import (
     AccountSettings,
     MemberPayload,
+    OnboardingPayload,
     ProjectCreate,
+    ProjectRole,
+    ProjectType,
     ProjectUpdate,
     VersionPayload,
 )
@@ -25,6 +29,7 @@ def account_view(actor):
         "displayName": actor.display_name,
         "staff": actor.staff,
         "isOnboarded": actor.onboarded,
+        "profileCompleted": actor.onboarded or actor.profile_completed,
         "status": "active",
         "analyticsOptIn": actor.analytics_opt_in,
         "analyticsAvailable": current_app.config["POSTHOG_ENABLED"],
@@ -46,6 +51,7 @@ def save_settings():
     actor = account()
     payload = parse(AccountSettings)
     actor.display_name = payload.displayName
+    actor.profile_completed = True
     if payload.analyticsOptIn is not None:
         if payload.analyticsOptIn and not current_app.config["POSTHOG_ENABLED"]:
             abort(409, "Usage analytics is unavailable.")
@@ -55,11 +61,28 @@ def save_settings():
     return account_view(actor)
 
 
+@routes.get("/auth/onboarding/presets")
+def onboarding_presets():
+    return {"projectTypes": get_args(ProjectType), "projectRoles": get_args(ProjectRole)}
+
+
 @routes.post("/auth/onboarding")
 def finish_onboarding():
-    actor = account()
+    actor = account(lock=True)
+    if actor.onboarded:
+        return account_view(actor)
+    payload = parse(OnboardingPayload)
+    if payload.displayName is not None:
+        actor.display_name = payload.displayName
+        actor.profile_completed = True
+    if not actor.profile_completed:
+        abort(422, "Complete your personal profile before creating a project.")
+    starter = Project(name=payload.project.name, project_type=payload.project.projectType)
+    g.db.add(starter)
+    g.db.flush()
+    initialize_project(starter, actor, payload.project.projectRole)
     actor.onboarded = True
-    return {"success": True, "isOnboarded": True}
+    return account_view(actor)
 
 
 def grant_view(grant, *, detail=False):
@@ -112,6 +135,7 @@ def project_snapshot(project):
         "description": project.description,
         "region": project.region,
         "legalEntity": project.legal_entity,
+        "projectType": project.project_type,
         "archived": project.archived,
     }
 
@@ -128,13 +152,24 @@ def write_project_revision(project, actor, summary=""):
     )
 
 
-def project_view(project, role):
+def initialize_project(project, actor, project_role=None):
+    g.db.add(
+        Membership(
+            project_id=project.id, account_id=actor.id, role="owner", project_role=project_role
+        )
+    )
+    write_project_revision(project, actor, "Initial profile")
+
+
+def project_view(project, role, project_role=None):
     return {
         "id": project.id,
         "name": project.name,
         "description": project.description,
         "region": project.region,
         "legalEntity": project.legal_entity,
+        "projectType": project.project_type,
+        "projectRole": project_role,
         "archived": project.archived,
         "version": project.version,
         "role": role,
@@ -145,13 +180,13 @@ def project_view(project, role):
 def projects():
     actor = account()
     query = (
-        select(Project, Membership.role)
+        select(Project, Membership.role, Membership.project_role)
         .join(Membership)
         .where(Membership.account_id == actor.id)
         .order_by(Project.name, Project.id)
         .limit(200)
     )
-    return [project_view(project, role) for project, role in g.db.execute(query)]
+    return [project_view(project, role, title) for project, role, title in g.db.execute(query)]
 
 
 @routes.post("/projects")
@@ -177,9 +212,8 @@ def create_project():
         .returning(Project.id)
     )
     if project_id:
-        g.db.add(Membership(project_id=project_id, account_id=actor.id, role="owner"))
         created = g.db.get(Project, project_id)
-        write_project_revision(created, actor, "Initial profile")
+        initialize_project(created, actor)
         return project_view(created, "owner"), 201
     project = g.db.scalar(
         select(Project).where(
@@ -213,7 +247,8 @@ def save_project(project_id):
             setattr(project, key, value)
         project.version += 1
         write_project_revision(project, actor, payload.changeSummary)
-    return project_view(project, role)
+    membership = g.db.get(Membership, (project.id, actor.id))
+    return project_view(project, role, membership.project_role)
 
 
 @routes.get("/projects/<project_id>/revisions")
@@ -255,7 +290,8 @@ def restore_project_revision(project_id, version):
     project.legal_entity = entry.snapshot["legalEntity"]
     project.version += 1
     write_project_revision(project, actor, f"Restored revision #{version}")
-    return project_view(project, role)
+    membership = g.db.get(Membership, (project.id, actor.id))
+    return project_view(project, role, membership.project_role)
 
 
 @routes.get("/projects/<project_id>/members")
