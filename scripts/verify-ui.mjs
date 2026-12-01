@@ -25,7 +25,7 @@ if (!process.env.GRANTUM_UI_BUILD) {
       build,
     ],
     {
-      env: childEnvironment(runtime),
+      env: { ...childEnvironment(runtime), EXPO_NO_DOTENV: '1', EXPO_PUBLIC_DATA_SOURCE: 'mock' },
       stdio: 'inherit',
       windowsHide: true,
       timeout: runtime.exportMs,

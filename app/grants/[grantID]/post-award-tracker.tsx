@@ -1,9 +1,10 @@
+import { withConnectedRoute } from '@/connected/withConnectedRoute';
 import React from 'react';
 import { Redirect, useLocalSearchParams } from 'expo-router';
 import { useActiveGrantId } from '@/hooks/useActiveGrantId';
 
 // Preserve legacy /post-award-tracker links by redirecting to /progress-tracking.
-export default function LegacyPostAwardRedirect() {
+function LegacyPostAwardRedirect() {
   const grantID = useActiveGrantId();
   const { attemptId } = useLocalSearchParams<{ attemptId?: string | string[] }>();
   if (!grantID) {
@@ -18,3 +19,8 @@ export default function LegacyPostAwardRedirect() {
     />
   );
 }
+
+export default withConnectedRoute(LegacyPostAwardRedirect, {
+  view: 'Application',
+  section: 'Progress Tracking',
+});

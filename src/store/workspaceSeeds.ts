@@ -16,7 +16,6 @@ export interface PersistedSlice {
   projectRoles?: Record<string, CoWorkRole>;
   nickname: string;
   digestEnabled: boolean;
-  launchTourCompleted?: boolean;
   supportPromptDismissedAt?: string | null;
   readNotificationIds?: string[];
   adminQueue?: AdminQueueItem[];

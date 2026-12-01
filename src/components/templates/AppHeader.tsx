@@ -19,6 +19,7 @@ export interface AppHeaderProps {
   canGoBack: boolean;
   onBack: () => void;
   onHome: () => void;
+  accountMenu?: React.ReactNode;
 }
 
 export function AppHeader({
@@ -26,6 +27,7 @@ export function AppHeader({
   onBack,
   onHome,
   homeLabel = HEADER_COPY.home,
+  accountMenu = <AccountMenu />,
 }: AppHeaderProps) {
   const theme = useTheme();
   const { effectiveWidth } = useLayoutMetrics();
@@ -70,7 +72,7 @@ export function AppHeader({
         }
         onPress={toggleTheme}
       />
-      <AccountMenu />
+      {accountMenu}
     </View>
   );
 }

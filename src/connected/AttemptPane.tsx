@@ -4,7 +4,11 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AppButton } from '@/components/atoms/AppButton';
 import { AppInput } from '@/components/atoms/AppInput';
 import { AppText } from '@/components/atoms/AppText';
+import { StatusBadge } from '@/components/atoms/StatusBadge';
 import { ApiError } from '@/api/client';
+import { useLayoutMetrics } from '@/hooks/useLayoutMetrics';
+import { styles } from '@/screens/workspacePageStyles';
+import { formatDeadlineCountdown } from '@/utils/progressTracking';
 import { actionStyles, ActionMessage, Card, QueryMessage, useAction } from './ui';
 import type {
   Attempt,
@@ -16,6 +20,7 @@ import type {
 } from './api';
 import { ExportPanel } from './ExportPanel';
 import { ProgressPanel } from './ProgressPanel';
+import { workStatusLabels } from './api';
 
 type Props = {
   api: ConnectedClient;
@@ -24,7 +29,7 @@ type Props = {
   grantId?: string;
   staff: boolean;
 };
-const tabs = [
+export const attemptTabs = [
   'Drafting',
   'Form Templates',
   'Audit',
@@ -32,7 +37,15 @@ const tabs = [
   'Export',
   'Progress Tracking',
 ] as const;
-type Tab = (typeof tabs)[number];
+export type AttemptTab = (typeof attemptTabs)[number];
+export const attemptTitles: Record<AttemptTab, string> = {
+  Drafting: 'Drafting workspace',
+  'Form Templates': 'Form templates',
+  Audit: 'Application check',
+  Budget: 'Application budget',
+  Export: 'Review & export',
+  'Progress Tracking': 'Progress-Tracking',
+};
 type AttemptAccess = { record: Attempt; denied: null } | { record: null; denied: ApiError };
 
 export function useAttemptAccess(
@@ -66,45 +79,97 @@ export function useAttemptAccess(
   });
 }
 
-export function AttemptPane(props: Props) {
+export function AttemptPane(
+  props: Props & { tab: AttemptTab; setTab: (next: AttemptTab) => void }
+) {
   const { api, scope, attemptId, grantId } = props;
-  const [tab, setTab] = useState<Tab>('Drafting');
+  const { tab, setTab } = props;
+  const [openedAt] = useState(Date.now);
   const query = useAttemptAccess(api, scope, attemptId);
   const record = query.data?.record;
+  const opportunityId = record && (!grantId || record.grantId === grantId) ? record.grantId : '';
+  const grant = useQuery({
+    queryKey: [...scope, 'opportunity', opportunityId, ''],
+    queryFn: () => api.grantDetail(opportunityId),
+    enabled: Boolean(opportunityId),
+  });
   if (!record)
     return (
-      <QueryMessage
-        pending={query.isPending}
-        error={query.data?.denied ?? query.error}
-        retry={() => void query.refetch()}
-      />
+      <View style={styles.pageContent}>
+        <AppText variant="h2" align="center">
+          {attemptTitles[tab]}
+        </AppText>
+        <QueryMessage
+          pending={query.isPending}
+          error={query.data?.denied ?? query.error}
+          retry={() => void query.refetch()}
+        />
+      </View>
     );
   if (grantId && record.grantId !== grantId) {
     return (
-      <AppText color="failureText" accessibilityRole="alert">
-        Application unavailable for this opportunity.
-      </AppText>
+      <View style={styles.pageContent}>
+        <AppText variant="h2" align="center">
+          {attemptTitles[tab]}
+        </AppText>
+        <AppText color="failureText" accessibilityRole="alert">
+          Application unavailable for this opportunity.
+        </AppText>
+      </View>
     );
   }
   return (
-    <View style={actionStyles.block}>
+    <View style={styles.pageContent}>
+      <AppText variant="h2" align="center">
+        {attemptTitles[tab]}
+      </AppText>
+      {tab === 'Drafting' && (
+        <View style={{ alignItems: 'center' }}>
+          <StatusBadge
+            label={record.completionPct + '% of required sections complete'}
+            variant={record.completionPct === 100 ? 'verified' : 'pending'}
+          />
+        </View>
+      )}
+      {tab === 'Progress Tracking' && (
+        <Card>
+          <AppText variant="h3" align="center">
+            Application deadline
+          </AppText>
+          <AppText align="center" color="muted">
+            {grant.data
+              ? formatDeadlineCountdown(grant.data.deadline, openedAt)
+              : grant.isPending
+                ? 'Loading deadline…'
+                : 'Deadline unavailable'}
+          </AppText>
+        </Card>
+      )}
       <Card>
-        <AppText variant="h2">{record.title}</AppText>
-        <AppText color="muted">
-          {record.grantTitle} · Revision {record.version} · {record.status}
+        <AppText variant="h3" align="center">
+          {record.title}
         </AppText>
-        <AppText>{record.completionPct}% of required sections complete</AppText>
-        <View style={actionStyles.row}>
-          {tabs.map((item) => (
-            <AppButton
-              key={item}
-              label={item}
-              size="sm"
-              variant="outline"
-              selected={tab === item}
-              onPress={() => setTab(item)}
-            />
-          ))}
+        <AppText color="muted" align="center" testID="attempt-record-summary">
+          {[
+            record.grantTitle === record.title ? '' : record.grantTitle,
+            grant.data?.funder,
+            'Revision ' + record.version,
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        </AppText>
+        <View style={[actionStyles.row, { justifyContent: 'center' }]}>
+          <StatusBadge
+            label={workStatusLabels[record.status]}
+            variant={record.status === 'drafting' ? 'brand' : 'neutral'}
+          />
+          <AppButton
+            label="Budget"
+            size="sm"
+            variant="outline"
+            selected={tab === 'Budget'}
+            onPress={() => setTab('Budget')}
+          />
         </View>
       </Card>
       <AttemptEditor
@@ -127,8 +192,14 @@ function AttemptEditor({
   setTab,
   staff,
   reload,
-}: Props & { record: Attempt; tab: Tab; setTab: (next: Tab) => void; reload: () => void }) {
+}: Props & {
+  record: Attempt;
+  tab: AttemptTab;
+  setTab: (next: AttemptTab) => void;
+  reload: () => void;
+}) {
   const cache = useQueryClient();
+  const { mobile } = useLayoutMetrics();
   const [edit, setEdit] = useState<Pick<
     Attempt,
     'title' | 'sections' | 'budget' | 'outputs' | 'exportNarrative' | 'profileVersion' | 'version'
@@ -228,7 +299,6 @@ function AttemptEditor({
     <>
       {activeTab === 'Drafting' && (
         <Card>
-          <AppText variant="h3">Drafting</AppText>
           <AppText color="muted">
             Pinned project profile ·{' '}
             {profileVersion !== null ? `Revision #${profileVersion}` : 'Latest'}
@@ -305,68 +375,96 @@ function AttemptEditor({
         </Card>
       )}
       {activeTab === 'Form Templates' && (
-        <Card>
-          <AppText variant="h3">Form Templates</AppText>
-          <AppText>Templates add sections and keep the text you have already written.</AppText>
-          <AppText color="muted">Required · {record.requirements.join(', ')}</AppText>
-          <AppText variant="h3">Requested outputs</AppText>
-          <View style={actionStyles.row}>
-            {outputOptions.map((option) => (
-              <AppButton
-                key={option.id}
-                label={option.label}
-                size="sm"
-                variant="outline"
-                selected={outputs.includes(option.id)}
-                disabled={!editable}
-                onPress={() => toggleOutput(option.id)}
-              />
-            ))}
-          </View>
-          {editable && (
-            <>
+        <View style={[styles.columns, !mobile && styles.desktopColumns]}>
+          <View style={styles.mainColumn}>
+            <Card>
+              <AppText variant="h3">Template options</AppText>
+              <AppText color="muted">
+                Add sections to this application and keep the text you have already written.
+              </AppText>
+              <AppText variant="h3">Requested outputs</AppText>
               <View style={actionStyles.row}>
-                <AppButton
-                  label="Add grant template"
-                  onPress={() => append(['Executive summary', 'Implementation plan', 'Outcomes'])}
-                />
-                <AppButton
-                  label="Add startup template"
-                  onPress={() => append(['Market opportunity', 'Business model', 'Team'])}
-                />
-                <AppButton
-                  label="Add research template"
-                  onPress={() => append(['Research question', 'Methodology', 'Expected findings'])}
-                />
+                {outputOptions.map((option) => (
+                  <AppButton
+                    key={option.id}
+                    label={option.label}
+                    size="sm"
+                    variant="outline"
+                    selected={outputs.includes(option.id)}
+                    disabled={!editable}
+                    onPress={() => toggleOutput(option.id)}
+                  />
+                ))}
               </View>
-              <AppInput
-                label="Custom section name"
-                value={custom}
-                onChangeText={setCustom}
-                maxLength={120}
-              />
+              {editable && (
+                <>
+                  <View style={actionStyles.row}>
+                    <AppButton
+                      label="Add grant template"
+                      onPress={() =>
+                        append(['Executive summary', 'Implementation plan', 'Outcomes'])
+                      }
+                    />
+                    <AppButton
+                      label="Add startup template"
+                      onPress={() => append(['Market opportunity', 'Business model', 'Team'])}
+                    />
+                    <AppButton
+                      label="Add research template"
+                      onPress={() =>
+                        append(['Research question', 'Methodology', 'Expected findings'])
+                      }
+                    />
+                  </View>
+                  <AppInput
+                    label="Custom section name"
+                    value={custom}
+                    onChangeText={setCustom}
+                    maxLength={120}
+                  />
+                  <AppButton
+                    label="Add custom section"
+                    disabled={
+                      !custom.trim() ||
+                      sections.length >= 30 ||
+                      sections.some(
+                        (section) => section.name.toLowerCase() === custom.trim().toLowerCase()
+                      )
+                    }
+                    onPress={() => append([custom.trim()])}
+                  />
+                </>
+              )}
+            </Card>
+          </View>
+          <View style={[styles.sideColumn, !mobile && styles.desktopSidebar]}>
+            <Card>
+              <AppText variant="h3">Template summary</AppText>
+              <AppText variant="label">Required sections</AppText>
+              <AppText color="muted">
+                {record.requirements.join(' · ') || 'No required sections are listed.'}
+              </AppText>
+              <AppText variant="label">Sections in this application</AppText>
+              <AppText>
+                {sections.map((section) => section.name).join(' · ') || 'No sections added yet.'}
+              </AppText>
+              {editable && (
+                <AppButton
+                  label="Save template changes"
+                  variant="primary"
+                  disabled={!dirty || conflict || !title.trim()}
+                  isLoading={action.busy}
+                  onPress={() => void save()}
+                />
+              )}
               <AppButton
-                label="Add custom section"
-                disabled={
-                  !custom.trim() ||
-                  sections.length >= 30 ||
-                  sections.some(
-                    (section) => section.name.toLowerCase() === custom.trim().toLowerCase()
-                  )
-                }
-                onPress={() => append([custom.trim()])}
+                label="Open Drafting workspace"
+                variant="outline"
+                onPress={() => setTab('Drafting')}
               />
-              <AppText>{sections.map((section) => section.name).join(' · ')}</AppText>
-              <AppButton
-                label="Save template changes"
-                variant="primary"
-                disabled={!dirty || conflict || !title.trim()}
-                isLoading={action.busy}
-                onPress={() => void save()}
-              />
-            </>
-          )}
-        </Card>
+            </Card>
+          </View>
+        </View>
       )}
       {activeTab === 'Budget' && (
         <BudgetForm
@@ -522,39 +620,77 @@ function useAudits(api: ConnectedClient, scope: readonly string[], id: string) {
 function AuditPanel({ api, scope, record, dirty }: PanelProps) {
   const action = useAction();
   const query = useAudits(api, scope, record.id);
+  const { mobile } = useLayoutMetrics();
+  const current = query.data?.find((audit) => audit.current && audit.version === record.version);
+  const sections = new Map(record.sections.map(({ name, text }) => [name.toLowerCase(), text]));
+  const missing = new Set(
+    current?.missing ??
+      record.requirements.filter((name) => !sections.get(name.toLowerCase())?.trim())
+  );
+  const complete = record.requirements.filter((name) => !missing.has(name));
   return (
-    <Card>
-      <AppText variant="h3">Audit</AppText>
-      <AppText>
-        This check looks for written content in the opportunity’s required sections.
-      </AppText>
-      {record.role !== 'viewer' && (
-        <AppButton
-          label="Run draft audit"
-          variant="primary"
-          disabled={dirty}
-          isLoading={action.busy}
-          onPress={() =>
-            void action.run(async () => {
-              await api.post('/attempts/' + record.id + '/audits', { version: record.version });
-              await query.refetch();
-            }, 'Audit complete.')
-          }
-        />
-      )}
-      <QueryMessage
-        pending={query.isPending}
-        error={query.error}
-        retry={() => void query.refetch()}
-      />
-      {query.data?.length === 0 && <AppText>No audits yet.</AppText>}
-      {query.data?.map((audit) => (
-        <AppText key={audit.id}>
-          Revision {audit.version} · {audit.score}% · {audit.current ? 'Current' : 'Previous'}
-          {audit.missing.length ? ' · Missing ' + audit.missing.join(', ') : ''}
+    <View style={styles.pageContent}>
+      <Card>
+        <AppText variant="h3" align="center">
+          Section completeness
         </AppText>
-      ))}
-      <ActionMessage action={action} />
-    </Card>
+        <View style={[styles.columns, !mobile && styles.desktopColumns]}>
+          <View style={styles.mainColumn}>
+            <AppText variant="label" color="verified">
+              Complete
+            </AppText>
+            <AppText>{complete.join(' · ') || 'None yet'}</AppText>
+          </View>
+          <View style={styles.mainColumn}>
+            <AppText variant="label" color="failureText">
+              Incomplete
+            </AppText>
+            <AppText>{Array.from(missing).join(' · ') || 'None'}</AppText>
+          </View>
+        </View>
+        {!record.requirements.length && (
+          <AppText color="muted">This opportunity lists no required sections.</AppText>
+        )}
+      </Card>
+      <Card>
+        <View style={styles.rowBetween}>
+          <AppText variant="h3">Audit history ({query.data?.length ?? 0})</AppText>
+          <StatusBadge
+            label={current ? 'Current audit' : 'Audit required'}
+            variant={current ? 'verified' : 'pending'}
+          />
+        </View>
+        <AppText>
+          This check looks for written content in the opportunity’s required sections.
+        </AppText>
+        {record.role !== 'viewer' && (
+          <AppButton
+            label="Run draft audit"
+            variant="primary"
+            disabled={dirty}
+            isLoading={action.busy}
+            onPress={() =>
+              void action.run(async () => {
+                await api.post('/attempts/' + record.id + '/audits', { version: record.version });
+                await query.refetch();
+              }, 'Audit complete.')
+            }
+          />
+        )}
+        <QueryMessage
+          pending={query.isPending}
+          error={query.error}
+          retry={() => void query.refetch()}
+        />
+        {query.data?.length === 0 && <AppText>No audits yet.</AppText>}
+        {query.data?.map((audit) => (
+          <AppText key={audit.id}>
+            Revision {audit.version} · {audit.score}% · {audit.current ? 'Current' : 'Previous'}
+            {audit.missing.length ? ' · Missing ' + audit.missing.join(', ') : ''}
+          </AppText>
+        ))}
+        <ActionMessage action={action} />
+      </Card>
+    </View>
   );
 }

@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { AppButton } from '@/components/atoms/AppButton';
 import { AppInput } from '@/components/atoms/AppInput';
 import { AppText } from '@/components/atoms/AppText';
+import { styles } from '@/screens/workspacePageStyles';
 import type { Attempt, Audit, ConnectedClient, ExportFile, Format } from './api';
 import { downloadFile } from './download';
 import { actionStyles, ActionMessage, Card, QueryMessage, useAction } from './ui';
@@ -50,78 +51,85 @@ export function ExportPanel({
   ];
 
   return (
-    <Card>
-      <AppText variant="h3">Export</AppText>
-      <AppText color="muted">Requested outputs · {record.outputs.join(', ')}</AppText>
-      <QueryMessage
-        pending={query.isPending}
-        error={query.error}
-        retry={() => void query.refetch()}
-      />
-      <AppInput
-        label="Export narrative"
-        placeholder="Optional compiled bundle or custom narrative override"
-        value={exportNarrative}
-        multiline
-        maxLength={120000}
-        editable={editable}
-        style={actionStyles.multiline}
-        onChangeText={setExportNarrative}
-      />
-      {editable && (
-        <View style={actionStyles.row}>
-          <AppButton
-            label="Load compiled bundle into export narrative"
-            size="sm"
-            disabled={saving || action.busy}
-            onPress={() => setExportNarrative(compileBundle())}
-          />
-          {Boolean(exportNarrative) && (
+    <View style={styles.pageContent}>
+      <Card>
+        <AppText variant="h3">Application bundle</AppText>
+        <AppText color="muted">Requested outputs · {record.outputs.join(', ')}</AppText>
+        <QueryMessage
+          pending={query.isPending}
+          error={query.error}
+          retry={() => void query.refetch()}
+        />
+        <AppInput
+          label="Export narrative"
+          placeholder="Optional compiled bundle or custom narrative override"
+          value={exportNarrative}
+          multiline
+          maxLength={120000}
+          editable={editable}
+          style={actionStyles.multiline}
+          onChangeText={setExportNarrative}
+        />
+        {editable && (
+          <View style={actionStyles.row}>
             <AppButton
-              label="Clear custom narrative"
+              label="Load compiled bundle into export narrative"
               size="sm"
               disabled={saving || action.busy}
-              onPress={() => setExportNarrative('')}
+              onPress={() => setExportNarrative(compileBundle())}
             />
-          )}
-          <AppButton
-            label="Save export narrative"
-            variant="primary"
-            size="sm"
-            disabled={!dirty || conflict || !record.title.trim() || action.busy}
-            isLoading={saving}
-            onPress={() => void save()}
-          />
-        </View>
-      )}
-      {!ready && (
-        <AppText>
-          Run an audit on this revision and complete at least 85% of required sections to unlock
-          exports.
+            {Boolean(exportNarrative) && (
+              <AppButton
+                label="Clear custom narrative"
+                size="sm"
+                disabled={saving || action.busy}
+                onPress={() => setExportNarrative('')}
+              />
+            )}
+            <AppButton
+              label="Save export narrative"
+              variant="primary"
+              size="sm"
+              disabled={!dirty || conflict || !record.title.trim() || action.busy}
+              isLoading={saving}
+              onPress={() => void save()}
+            />
+          </View>
+        )}
+      </Card>
+      <Card>
+        <AppText variant="h3" align="center">
+          Document format
         </AppText>
-      )}
-      {ready && <AppText>Export the saved revision {record.version}.</AppText>}
-      <View style={actionStyles.row}>
-        {formats.map(({ key, label }) => (
-          <AppButton
-            key={key}
-            label={label}
-            disabled={!ready || dirty || action.busy}
-            onPress={() =>
-              void action.run(async () => {
-                const file = await api.post<ExportFile>('/attempts/' + record.id + '/export', {
-                  version: record.version,
-                  format: key,
-                });
-                if (file.version !== record.version)
-                  throw new Error('The export revision changed. Reload and try again.');
-                await downloadFile(file.name, file.mime, file.base64);
-              })
-            }
-          />
-        ))}
-      </View>
-      <ActionMessage action={action} />
-    </Card>
+        {!ready && (
+          <AppText>
+            Run an audit on this revision and complete at least 85% of required sections to unlock
+            exports.
+          </AppText>
+        )}
+        {ready && <AppText>Export the saved revision {record.version}.</AppText>}
+        <View style={actionStyles.row}>
+          {formats.map(({ key, label }) => (
+            <AppButton
+              key={key}
+              label={label}
+              disabled={!ready || dirty || action.busy}
+              onPress={() =>
+                void action.run(async () => {
+                  const file = await api.post<ExportFile>('/attempts/' + record.id + '/export', {
+                    version: record.version,
+                    format: key,
+                  });
+                  if (file.version !== record.version)
+                    throw new Error('The export revision changed. Reload and try again.');
+                  await downloadFile(file.name, file.mime, file.base64);
+                })
+              }
+            />
+          ))}
+        </View>
+        <ActionMessage action={action} />
+      </Card>
+    </View>
   );
 }

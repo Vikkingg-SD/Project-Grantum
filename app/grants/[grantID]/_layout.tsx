@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import {
-  Redirect,
+  Slot,
   Stack,
   useGlobalSearchParams,
   usePathname,
@@ -33,14 +33,7 @@ export { AppErrorBoundary as ErrorBoundary } from '@/components/templates/AppErr
 export const unstable_settings = { screenErrorBoundary: AppScreenErrorBoundary };
 
 export default function GrantLayout() {
-  const { grantID, attemptId } = useGlobalSearchParams<{ grantID?: string; attemptId?: string }>();
-  if (ENV.DATA_SOURCE === 'api') {
-    const params =
-      typeof attemptId === 'string' && typeof grantID === 'string'
-        ? { view: 'Application', attemptId, grantId: grantID }
-        : { view: 'Discovery' };
-    return <Redirect href={{ pathname: '/connected', params }} />;
-  }
+  if (ENV.DATA_SOURCE === 'api') return <Slot />;
   return <PreviewGrantLayout />;
 }
 

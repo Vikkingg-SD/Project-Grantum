@@ -21,6 +21,14 @@ export type ConnectedGrant = GrantDetail & {
 
 export type Role = 'owner' | 'editor' | 'reviewer' | 'viewer';
 export type WorkStatus = 'drafting' | 'review' | 'ready' | 'submitted' | 'awarded' | 'declined';
+export const workStatusLabels: Record<WorkStatus, string> = {
+  drafting: 'In Drafting',
+  review: 'In Review',
+  ready: 'Ready',
+  submitted: 'Submitted',
+  awarded: 'Awarded',
+  declined: 'Declined',
+};
 export type Format = 'markdown' | 'notebook' | 'word' | 'pdf';
 export type OutputKind = 'application' | 'pitch-deck' | 'document';
 export type Section = { name: string; text: string };
@@ -223,6 +231,17 @@ export function connectedApi(user?: User) {
       ),
     attempt: async (id: string) =>
       validate(await request<Attempt>('/api/v1/attempts/' + encodeURIComponent(id)), checkAttempt),
+    attemptsPage: async (cursor: string | null) => {
+      const search = new URLSearchParams({ limit: '100' });
+      if (cursor) search.set('cursor', cursor);
+      let nextCursor: string | null = null;
+      const records = await request<Attempt[]>('/api/v1/attempts?' + search.toString(), {
+        readHeaders: (headers) => {
+          nextCursor = headers.get('X-Next-Cursor');
+        },
+      });
+      return { records, nextCursor };
+    },
     grants: (
       term: string,
       filters?: {

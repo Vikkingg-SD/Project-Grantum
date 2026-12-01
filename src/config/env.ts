@@ -6,7 +6,7 @@ function positiveNumber(value: string | undefined, fallback: number, allowZero =
   return parsed;
 }
 
-const dataMode = process.env.EXPO_PUBLIC_DATA_SOURCE ?? 'mock';
+const dataMode = process.env.EXPO_PUBLIC_DATA_SOURCE ?? 'api';
 if (dataMode !== 'api' && dataMode !== 'mock') {
   throw new Error('EXPO_PUBLIC_DATA_SOURCE must be api or mock.');
 }

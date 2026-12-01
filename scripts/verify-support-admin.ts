@@ -79,17 +79,6 @@ function main() {
       useWorkspaceStore.getState().supportPromptSeenInSession === false
   );
 
-  store.setLaunchTourEnabled(false);
-  check(
-    'Given personal settings When turning onboarding slides off and on Then launchTourCompleted persists both directions',
-    useWorkspaceStore.getState().launchTourCompleted === true
-  );
-  store.setLaunchTourEnabled(true);
-  check(
-    'Given onboarding disabled When re-enabled Then launchTourCompleted resets to false',
-    useWorkspaceStore.getState().launchTourCompleted === false
-  );
-
   const betaStage = PRODUCT_ROADMAP_STAGES.find((stage) => stage.id === CURRENT_ROADMAP_STAGE_ID);
   check(
     'Given product roadmap stages When deriving active progress Then beta is selected with 5s pulse and valid covered ratio',

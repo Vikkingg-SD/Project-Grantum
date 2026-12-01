@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { AccessibilityInfo, Platform, StyleSheet, type TextInput, View } from 'react-native';
+import { Link } from 'expo-router';
+import { GRANTUM_FIREBASE_SUPPORT_EMAIL } from '@/utils/sourceSuggestions';
 import { useQuery } from '@tanstack/react-query';
 import { AppButton } from '@/components/atoms/AppButton';
 import { AppInput } from '@/components/atoms/AppInput';
@@ -53,6 +55,11 @@ export function OnboardingWelcome({ start, signIn }: { start: () => void; signIn
         </AppText>
         <AppButton label="Get started" variant="primary" onPress={start} />
         <AppButton label="Sign in" variant="ghost" onPress={signIn} />
+        <Link href={`mailto:${GRANTUM_FIREBASE_SUPPORT_EMAIL}`} asChild>
+          <AppText color="primary" variant="caption">
+            Contact support
+          </AppText>
+        </Link>
       </Card>
     </View>
   );

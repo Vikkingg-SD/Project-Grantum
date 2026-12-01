@@ -609,9 +609,6 @@ try {
       await expect(page).toHaveURL(/settings$/);
       await page.getByRole('textbox', { name: 'Display name', exact: true }).fill('Updated name');
       await page.getByRole('switch', { name: 'Deadline and sync digest', exact: true }).click();
-      await page
-        .getByRole('switch', { name: 'Show onboarding slides at launch', exact: true })
-        .click();
       await page.getByRole('button', { name: 'Save settings', exact: true }).click();
       await page.reload();
       await expect(page.getByRole('textbox', { name: 'Display name', exact: true })).toHaveValue(
@@ -622,7 +619,11 @@ try {
       ).not.toBeChecked();
       await expect(
         page.getByRole('switch', { name: 'Show onboarding slides at launch', exact: true })
-      ).not.toBeChecked();
+      ).toHaveCount(0);
+      await page.getByRole('button', { name: 'Replay onboarding tour', exact: true }).click();
+      await expect(page).toHaveURL(/\/onboarding\?replay=1&returnTo=%2Fsettings$/);
+      await page.getByRole('button', { name: 'Skip tour', exact: true }).click();
+      await expect(page).toHaveURL(/\/settings$/);
       await page.getByRole('button', { name: 'Account menu', exact: true }).click();
       await expect(page.getByRole('dialog')).toBeVisible();
       await page.keyboard.press('Escape');

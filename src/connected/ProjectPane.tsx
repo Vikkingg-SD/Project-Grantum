@@ -1,12 +1,15 @@
 import { useRef, useState } from 'react';
 import { randomUUID } from 'expo-crypto';
-import { View } from 'react-native';
+import { View, type TextInput } from 'react-native';
 import { getDocumentAsync } from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AppButton } from '@/components/atoms/AppButton';
 import { AppInput } from '@/components/atoms/AppInput';
 import { AppText } from '@/components/atoms/AppText';
+import { StatusBadge } from '@/components/atoms/StatusBadge';
+import { useLayoutMetrics } from '@/hooks/useLayoutMetrics';
+import { styles } from '@/screens/workspacePageStyles';
 import { actionStyles, ActionMessage, Card, QueryMessage, useAction } from './ui';
 import {
   uuidPattern,
@@ -20,9 +23,22 @@ import { ProjectHistoryCard } from './ProjectHistoryCard';
 
 type Props = { api: ConnectedClient; scope: readonly string[] };
 const emptyProject = { name: '', description: '', region: '', legalEntity: '' };
+const fields = [
+  ['name', 'Project name', 120],
+  ['description', 'Project description', 8000],
+  ['region', 'Region', 120],
+  ['legalEntity', 'Legal entity', 120],
+] as const;
+type ProjectField = (typeof fields)[number][0];
 
-export function ProjectPane({ api, scope }: Props) {
-  const [selection, setSelection] = useState('');
+export function ProjectPane({
+  api,
+  scope,
+  preferredProjectId,
+}: Props & { preferredProjectId?: string }) {
+  const { mobile } = useLayoutMetrics();
+  const [selection, setSelection] = useState<string>();
+  const inputs = useRef<Partial<Record<ProjectField, TextInput | null>>>({});
   const creation = useRef<{ content: string; key: string } | null>(null);
   const cache = useQueryClient();
   const query = useQuery({
@@ -30,7 +46,10 @@ export function ProjectPane({ api, scope }: Props) {
     queryFn: () => api.get<Project[]>('/projects'),
   });
   const items = query.data;
-  const project = items?.find((item) => item.id === selection);
+  const selectedId =
+    selection ?? preferredProjectId ?? (items?.find((item) => !item.archived)?.id || '');
+  const project = items?.find((item) => item.id === selectedId);
+  const completed = project ? fields.filter(([key]) => project[key].trim()).length : 0;
   async function save(
     input: ProjectInput,
     existing?: Project,
@@ -50,57 +69,111 @@ export function ProjectPane({ api, scope }: Props) {
         })
       : await api.post<Project>('/projects', { ...input, requestKey: creation.current?.key });
     if (!existing) creation.current = null;
-    cache.setQueryData<Project[]>([...scope, 'projects'], (records = []) => [
-      ...records.filter((item) => item.id !== current.id),
-      current,
-    ]);
+    cache.setQueryData<Project[]>([...scope, 'projects'], (records = []) =>
+      records.some((item) => item.id === current.id)
+        ? records.map((item) => (item.id === current.id ? current : item))
+        : [...records, current]
+    );
     await cache.invalidateQueries({ queryKey: [...scope, 'project-revisions', current.id] });
     setSelection(current.id);
   }
   return (
-    <View style={actionStyles.block}>
+    <View style={styles.pageContent} testID="connected-project-profile">
       <AppText variant="h2">Project Profile</AppText>
-      <View style={actionStyles.row}>
-        <AppButton
-          label="New project"
-          variant="outline"
-          selected={!selection}
-          onPress={() => setSelection('')}
-        />
-        {items?.map((item) => (
-          <AppButton
-            key={item.id}
-            label={item.name + (item.archived ? ' · archived' : '')}
-            selected={item.id === selection}
-            variant="outline"
-            onPress={() => setSelection(item.id)}
-          />
-        ))}
-      </View>
+      <AppText color="muted">
+        Keep reusable project details, documents, and team access together.
+      </AppText>
       <QueryMessage
         pending={query.isPending}
         error={query.error}
         retry={() => void query.refetch()}
       />
-      <ProjectForm key={project ? project.id + ':form' : 'new'} project={project} save={save} />
-      {project && (
-        <ProjectHistoryCard
-          key={project.id + ':history'}
-          api={api}
-          scope={scope}
-          project={project}
-        />
-      )}
-      {project && (
-        <ProjectTeam key={project.id + ':team'} api={api} scope={scope} project={project} />
-      )}
-      {project && (
-        <ProjectDocuments
-          key={project.id + ':documents'}
-          api={api}
-          scope={scope}
-          project={project}
-        />
+      {items && (
+        <View style={[styles.columns, !mobile && styles.desktopColumns]}>
+          <View style={[styles.sideColumn, !mobile && styles.desktopSidebar]}>
+            <Card>
+              <AppText variant="h3">Your projects</AppText>
+              <View style={actionStyles.row}>
+                {items.map((item) => (
+                  <AppButton
+                    key={item.id}
+                    label={item.name + (item.archived ? ' (Archived)' : '')}
+                    selected={item.id === selectedId}
+                    variant="outline"
+                    size="sm"
+                    onPress={() => setSelection(item.id)}
+                  />
+                ))}
+                <AppButton
+                  label="New project"
+                  variant="outline"
+                  size="sm"
+                  selected={!selectedId}
+                  onPress={() => setSelection('')}
+                />
+              </View>
+            </Card>
+            {project && (
+              <Card>
+                <AppText variant="h3">Profile checklist</AppText>
+                <View style={actionStyles.row}>
+                  <StatusBadge
+                    label={project.profileComplete ? 'Profile complete' : 'Review required'}
+                    variant={project.profileComplete ? 'verified' : 'pending'}
+                  />
+                </View>
+                <AppText color="muted">
+                  {completed} of {fields.length} required fields saved.
+                </AppText>
+                {fields.map(([key, label]) => (
+                  <View key={key} style={styles.rowBetween}>
+                    <AppButton
+                      label={'Edit ' + label.toLowerCase()}
+                      size="sm"
+                      variant="ghost"
+                      onPress={() => inputs.current[key]?.focus()}
+                    />
+                    <AppText color={project[key].trim() ? 'verified' : 'pending'} variant="caption">
+                      {project[key].trim() ? 'Complete' : 'Needs detail'}
+                    </AppText>
+                  </View>
+                ))}
+              </Card>
+            )}
+          </View>
+          <View style={styles.mainColumn}>
+            {Boolean(selectedId) && !project && (
+              <AppText accessibilityRole="alert" color="failureText">
+                This project is unavailable.
+              </AppText>
+            )}
+            <ProjectForm
+              key={project?.id ?? 'new'}
+              project={project}
+              save={save}
+              setInput={(key, input) => {
+                inputs.current[key] = input;
+              }}
+            />
+            {project && (
+              <>
+                <ProjectHistoryCard
+                  key={project.id + ':history'}
+                  api={api}
+                  scope={scope}
+                  project={project}
+                />
+                <ProjectTeam key={project.id + ':team'} api={api} scope={scope} project={project} />
+                <ProjectDocuments
+                  key={project.id + ':documents'}
+                  api={api}
+                  scope={scope}
+                  project={project}
+                />
+              </>
+            )}
+          </View>
+        </View>
       )}
     </View>
   );
@@ -109,8 +182,10 @@ export function ProjectPane({ api, scope }: Props) {
 function ProjectForm({
   project,
   save,
+  setInput,
 }: {
   project?: Project;
+  setInput: (key: ProjectField, input: TextInput | null) => void;
   save: (
     input: ProjectInput,
     existing?: Project,
@@ -133,16 +208,10 @@ function ProjectForm({
   const [checked, setChecked] = useState(false);
   const action = useAction();
   const editable = !project || (!project.archived && ['owner', 'editor'].includes(project.role));
-  const fields = [
-    ['name', 'Project name', 120],
-    ['description', 'Project description', 8000],
-    ['region', 'Region', 120],
-    ['legalEntity', 'Legal entity', 120],
-  ] as const;
   const missing = fields.filter(([key]) => !draft[key].trim()).map(([, label]) => label);
   return (
     <Card>
-      <AppText variant="h3">{project ? project.name : 'New project'}</AppText>
+      <AppText variant="h3">{project ? 'Project details' : 'New project'}</AppText>
       {project?.projectType && <AppText>Project type · {project.projectType}</AppText>}
       {project?.projectRole && <AppText>Your role · {project.projectRole}</AppText>}
       {project && (
@@ -154,6 +223,7 @@ function ProjectForm({
       {fields.map(([key, label, max]) => (
         <AppInput
           key={key}
+          inputRef={(input) => setInput(key, input)}
           label={label}
           value={draft[key]}
           maxLength={max}

@@ -13,11 +13,11 @@ Use `pnpm start` for Expo Go, `pnpm android` or `pnpm ios` for a native developm
 
 Keep `node_modules` and Metro's temporary cache between runs; cache resets are for diagnosed cache corruption. Metro uses one worker on hosts with up to 6 GB RAM. TypeScript retains incremental data in ignored `.expo/cache`. Native file references use the system document chooser; only validated names, types, and sizes are kept for the session.
 
-The interactive preview uses sample opportunities and award records. Project profiles, authored workbench sections, versions and workspace preferences are saved on the current device when storage is available. Chat, attachment references and legacy working notes remain session-scoped. The preview checks section presence only; catalog scores do not verify eligibility, budget math or evidence. AI narrative generation, uploads, live notifications and downloadable exports require connected services.
+The isolated UI verification suite uses test opportunities and award records. Project profiles, authored workbench sections, versions and workspace preferences are saved on the current device when storage is available. Chat, attachment references and legacy working notes remain session-scoped. The preview checks section presence only; catalog scores do not verify eligibility, budget math or evidence. AI narrative generation, uploads, live notifications and downloadable exports require connected services.
 
 ## Public web preview
 
-`pnpm build:web` creates a sample-data-only web export in `dist/` and a Vercel Build Output API package in `.vercel/output/`. The build disables dotenv loading, selects mock data and clears the API origin. The deployment package contains generated public web assets; source files, credentials and source maps are excluded. Deep links use SPA routing. The public test site requests no search-engine indexing.
+`pnpm build:web` creates a connected web export in `dist/` and a Vercel Build Output API package in `.vercel/output/`. Set `EXPO_PUBLIC_API_BASE_URL` to the deployed HTTPS Flask origin and supply the matching `EXPO_PUBLIC_FIREBASE_PROJECT_ID`, `EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN`, and `EXPO_PUBLIC_FIREBASE_API_KEY` through the build environment. The build disables dotenv loading and rejects fixture mode and Auth Emulator configuration. The package contains generated public web assets and keeps deep links working through SPA routing.
 
 Deploy the tested package with the authenticated Vercel CLI:
 

@@ -1,16 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
-const { loadPolicy, childEnvironment } = require('./runtime-policy.cjs');
-
-function releaseEnvironment(environment) {
-  return {
-    ...environment,
-    EXPO_NO_DOTENV: '1',
-    EXPO_PUBLIC_DATA_SOURCE: 'mock',
-    EXPO_PUBLIC_API_BASE_URL: '',
-  };
-}
+const { exportConnectedWeb } = require('./build-connected-web.cjs');
 
 function prepareOutput(root) {
   const build = path.join(root, 'dist');
@@ -63,31 +53,9 @@ function prepareOutput(root) {
 }
 
 function main() {
-  const runtime = loadPolicy();
-  const result = spawnSync(
-    process.execPath,
-    [
-      require.resolve('expo/bin/cli'),
-      'export',
-      '--platform',
-      'web',
-      '--max-workers',
-      String(runtime.workers),
-      '--output-dir',
-      'dist',
-    ],
-    {
-      env: releaseEnvironment(childEnvironment(runtime)),
-      stdio: 'inherit',
-      windowsHide: true,
-      timeout: runtime.exportMs,
-    }
-  );
-  if (result.error || result.status !== 0) {
-    throw result.error || new Error('Public web export failed.');
-  }
-  process.stdout.write(`Public sample-data release prepared: ${prepareOutput(process.cwd())}\n`);
+  exportConnectedWeb('dist');
+  process.stdout.write(`Connected web release prepared: ${prepareOutput(process.cwd())}\n`);
 }
 
-module.exports = { releaseEnvironment, prepareOutput };
+module.exports = { prepareOutput };
 if (require.main === module) main();

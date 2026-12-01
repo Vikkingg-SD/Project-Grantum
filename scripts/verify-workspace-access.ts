@@ -20,6 +20,9 @@ if (process.argv.includes('--api')) {
   throws(() => state().setProjectRole('project-1', 'owner'));
   throws(() => state().resolveAdminQueueItem('adm-1', 'retried'));
   equal(state().adminQueue.length, 0);
+  equal(state().workspace.projects.length, 0);
+  equal(state().workspace.applications.length, 0);
+  equal(state().nickname, '');
   process.stdout.write(
     'PASS Given API mode When sample role or staff actions are requested Then actions are unavailable and sample queues are absent\n'
   );

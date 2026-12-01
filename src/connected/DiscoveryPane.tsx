@@ -1,17 +1,18 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ScrollView, View } from 'react-native';
 import { randomUUID } from 'expo-crypto';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import Star from 'lucide-react-native/icons/star';
 import { AppButton } from '@/components/atoms/AppButton';
 import { AppInput } from '@/components/atoms/AppInput';
 import { AppText } from '@/components/atoms/AppText';
-import { IconButton } from '@/components/atoms/IconButton';
-import { StatusBadge } from '@/components/atoms/StatusBadge';
 import { PressableBadge } from '@/components/molecules/PressableBadge';
+import { GrantDiscoveryGrid } from '@/components/organisms/GrantDiscoveryGrid';
 import { ModalSheetLayout } from '@/components/templates/ModalSheetLayout';
+import { DASHBOARD_COPY } from '@/config/copy';
 import { SPACING } from '@/config/theme';
 import { useTheme } from '@/hooks/useTheme';
+import { useLayoutMetrics } from '@/hooks/useLayoutMetrics';
+import { styles } from '@/screens/workspacePageStyles';
 import { matchTier } from '@/utils/scoring';
 import { actionStyles, ActionMessage, Card, QueryMessage, useAction } from './ui';
 import type { Attempt, ConnectedClient, ConnectedGrant, Project } from './api';
@@ -29,8 +30,21 @@ export function DiscoveryPane({
   openProjects,
   activeDraft,
   chosenProjectId,
-}: BaseProps & { openProjects: () => void; activeDraft?: Attempt; chosenProjectId?: string }) {
+  dashboard,
+  openWorks,
+  openBounty,
+}: BaseProps & {
+  openProjects: (id?: string) => void;
+  activeDraft?: Attempt;
+  chosenProjectId?: string;
+  dashboard?: () => void;
+  openWorks?: () => void;
+  openBounty?: () => void;
+}) {
   const theme = useTheme();
+  const { mobile } = useLayoutMetrics();
+  const desktop = !mobile;
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const queryClient = useQueryClient();
   const saveAction = useAction();
   const [term, setTerm] = useState('');
@@ -41,6 +55,12 @@ export function DiscoveryPane({
   const [opportunity, setOpportunity] = useState('');
   const [compareGrantId, setCompareGrantId] = useState('');
   const [comparisonProjectId, setComparisonProjectId] = useState('');
+  const dashboardMode = Boolean(dashboard);
+  useEffect(() => {
+    if (!dashboardMode) return;
+    const timer = setTimeout(() => setSubmittedTerm(term.trim()), 250);
+    return () => clearTimeout(timer);
+  }, [dashboardMode, term]);
   const projects = useQuery({
     queryKey: [...scope, 'projects'],
     queryFn: () => api.get<Project[]>('/projects'),
@@ -50,6 +70,7 @@ export function DiscoveryPane({
     queryKey: [...scope, 'catalog', 'facets'],
     queryFn: () => api.grants(''),
     staleTime: 60_000,
+    enabled: !dashboard,
   });
   const grants = useQuery({
     queryKey: [
@@ -103,173 +124,247 @@ export function DiscoveryPane({
     }
   }
 
-  return (
-    <View style={actionStyles.block}>
-      <AppText variant="h2">Discovery</AppText>
-      {activeDraft && (
-        <PressableBadge
-          label={`${activeDraft.grantTitle || activeDraft.title} · ${activeDraft.completionPct}% done`}
-          actionLabel="Continue chosen application"
-          onPress={() => openAttempt(activeDraft.id, activeDraft.grantId)}
-          variant={matchTier(activeDraft.completionPct)}
-        />
-      )}
-      {Boolean(projects.data?.some((project) => !project.archived)) && (
-        <View style={actionStyles.block}>
-          <AppText variant="label">Compare with a project</AppText>
-          <View style={actionStyles.row}>
-            {projects.data
-              ?.filter((project) => !project.archived)
-              .map((project) => (
-                <AppButton
-                  key={project.id}
-                  label={project.name}
-                  size="sm"
-                  variant="outline"
-                  selected={activeProjectId === project.id}
-                  onPress={() => setComparisonProjectId(project.id)}
-                />
-              ))}
-          </View>
-        </View>
-      )}
-      <View style={actionStyles.block}>
-        <AppInput
-          label="Search opportunities"
-          value={term}
-          onChangeText={setTerm}
-          onSubmitEditing={() => setSubmittedTerm(term.trim())}
-          maxLength={120}
-        />
-        <View style={actionStyles.row}>
-          <AppButton label="Search catalog" onPress={() => setSubmittedTerm(term.trim())} />
-          <AppButton
-            label="Saved"
-            size="sm"
-            variant="outline"
-            selected={savedOnly}
-            onPress={() => setSavedOnly((prev) => !prev)}
-          />
-          {hasFilters && (
-            <AppButton
-              label="Clear filters"
-              onPress={() => {
-                setTerm('');
-                setSubmittedTerm('');
-                setSelectedRegions([]);
-                setSelectedCategories([]);
-                setSavedOnly(false);
-              }}
-            />
-          )}
-        </View>
-        {availableRegions.length > 0 && (
-          <View style={actionStyles.row}>
-            <AppText color="muted">Regions</AppText>
-            {availableRegions.map((region) => (
-              <AppButton
-                key={region}
-                label={region}
-                size="sm"
-                variant="outline"
-                selected={selectedRegions.includes(region)}
-                onPress={() => setSelectedRegions((prev) => toggleValue(prev, region))}
-              />
-            ))}
-          </View>
+  const queryMessage = (
+    <QueryMessage
+      pending={grants.isPending}
+      error={grants.error}
+      retry={() => void grants.refetch()}
+    />
+  );
+  function details(grantId: string) {
+    return (
+      <OpportunityDetails
+        grantId={grantId}
+        comparisonProjectId={activeProjectId}
+        showCompare={compareGrantId === grantId}
+        onToggleCompare={() => setCompareGrantId((prev) => (prev === grantId ? '' : grantId))}
+        api={api}
+        scope={scope}
+        projects={projects.data?.filter(
+          (project) => !project.archived && ['owner', 'editor'].includes(project.role)
         )}
-        {availableCategories.length > 0 && (
-          <View style={actionStyles.row}>
-            <AppText color="muted">Categories</AppText>
-            {availableCategories.map((category) => (
-              <AppButton
-                key={category}
-                label={category}
-                size="sm"
-                variant="outline"
-                selected={selectedCategories.includes(category)}
-                onPress={() => setSelectedCategories((prev) => toggleValue(prev, category))}
-              />
-            ))}
-          </View>
-        )}
-      </View>
-      <QueryMessage
-        pending={grants.isPending}
-        error={grants.error}
-        retry={() => void grants.refetch()}
+        projectsError={projects.error}
+        reloadProjects={() => void projects.refetch()}
+        openAttempt={openAttempt}
+        openProjects={() => openProjects()}
       />
+    );
+  }
+
+  const records = grants.data ?? [];
+  const selected = records.find((grant) => grant.id === opportunity);
+  const byId = new Map(records.map((record) => [record.id, record]));
+  function withRecord(id: string, action: (record: ConnectedGrant) => void) {
+    const record = byId.get(id);
+    if (record) action(record);
+  }
+  const search = (
+    <AppInput
+      accessibilityLabel={dashboardMode ? DASHBOARD_COPY.search : 'Search opportunities'}
+      placeholder="Search grants"
+      value={term}
+      onChangeText={setTerm}
+      onSubmitEditing={() => setSubmittedTerm(term.trim())}
+      maxLength={120}
+      returnKeyType="search"
+    />
+  );
+  const grid = (
+    <>
+      {queryMessage}
       <ActionMessage action={saveAction} />
-      {grants.data?.length === 0 && <AppText>No opportunities match this search.</AppText>}
-      {grants.data?.map((grant) => (
-        <Card key={grant.id}>
-          <View style={actionStyles.row}>
-            <AppText variant="h3" style={{ flex: 1, minWidth: 0 }}>
-              {grant.title}
+      {grants.data &&
+        (records.length > 0 ? (
+          <GrantDiscoveryGrid
+            grants={records}
+            tabletColumns={!dashboardMode}
+            hideUnknownFacets
+            matchScores={Object.fromEntries(
+              records.map((grant) => [grant.id, grant.profileComplete ? grant.matchPct : null])
+            )}
+            savedGrantIds={records.filter((grant) => grant.saved).map((grant) => grant.id)}
+            onSelect={({ id }) => withRecord(id, inspectOpportunity)}
+            onApply={({ id }) => withRecord(id, inspectOpportunity)}
+            onCompare={({ id }) => withRecord(id, (record) => inspectOpportunity(record, true))}
+            onToggleSave={({ id }) =>
+              withRecord(id, (record) => void saveAction.run(() => toggleSaved(record)))
+            }
+          />
+        ) : (
+          <Card>
+            <AppText variant="h3" align="center">
+              {hasFilters
+                ? 'No opportunities match this search.'
+                : 'No opportunities are available yet.'}
             </AppText>
-            <IconButton
-              label={grant.saved ? `Remove ${grant.title} from saved` : `Save ${grant.title}`}
-              active={Boolean(grant.saved)}
-              disabled={saveAction.busy}
-              onPress={() => void saveAction.run(() => toggleSaved(grant))}
-              icon={
-                <Star
-                  size={18}
-                  color={grant.saved ? theme.goldText : theme.textMuted}
-                  fill={grant.saved ? theme.goldText : 'none'}
-                />
-              }
-            />
-            <StatusBadge
-              label={
-                grant.profileComplete
-                  ? `${grant.matchPct}% match`
-                  : activeProjectId
-                    ? 'Complete profile to match'
-                    : 'Choose a project to match'
-              }
-              variant={grant.profileComplete ? matchTier(grant.matchPct) : 'neutral'}
-            />
-          </View>
-          <AppText color="muted">
-            {grant.funder} · {grant.region} · {grant.deadline}
+            <AppText color="muted" align="center">
+              {hasFilters
+                ? 'Try another search or clear your filters.'
+                : 'Have a funding source to share? Submit it through Bounty Hunt.'}
+            </AppText>
+          </Card>
+        ))}
+    </>
+  );
+  const reset = () => {
+    setTerm('');
+    setSubmittedTerm('');
+    setSelectedRegions([]);
+    setSelectedCategories([]);
+    setSavedOnly(false);
+  };
+
+  return (
+    <View style={styles.pageContent} testID={dashboardMode ? undefined : 'connected-discovery'}>
+      {dashboard ? (
+        <>
+          {search}
+          <AppButton
+            label={DASHBOARD_COPY.showAll}
+            variant="ghost"
+            style={{ alignSelf: 'flex-end' }}
+            onPress={dashboard}
+          />
+          {grid}
+        </>
+      ) : (
+        <>
+          <AppText variant="h2" align="center">
+            Find your next opportunity
           </AppText>
-          <AppText>{grant.summary}</AppText>
+          <View
+            style={[
+              actionStyles.card,
+              { backgroundColor: theme.surface, borderColor: theme.border },
+            ]}
+          >
+            <View style={actionStyles.row}>
+              <AppText variant="label">Compare with a project</AppText>
+              {projects.data
+                ?.filter((project) => !project.archived)
+                .map((project) => (
+                  <AppButton
+                    key={project.id}
+                    label={project.name}
+                    size="sm"
+                    variant="outline"
+                    selected={activeProjectId === project.id}
+                    onPress={() => setComparisonProjectId(project.id)}
+                  />
+                ))}
+              <AppButton
+                label="Edit project profile"
+                size="sm"
+                variant="ghost"
+                onPress={() => openProjects(activeProjectId || undefined)}
+              />
+              {openWorks && (
+                <AppButton label="View My Works" size="sm" variant="ghost" onPress={openWorks} />
+              )}
+            </View>
+            {activeDraft && (
+              <PressableBadge
+                label={`${activeDraft.grantTitle || activeDraft.title} · ${activeDraft.completionPct}% done`}
+                actionLabel="Continue chosen application"
+                onPress={() => openAttempt(activeDraft.id, activeDraft.grantId)}
+                variant={matchTier(activeDraft.completionPct)}
+              />
+            )}
+          </View>
+          {search}
+          {grants.data && (
+            <AppText align="center" color="muted" variant="caption">
+              {records.length} {records.length === 1 ? 'opportunity' : 'opportunities'}
+            </AppText>
+          )}
           <View style={actionStyles.row}>
+            {openBounty && (
+              <AppButton label="Suggest a funding source" variant="primary" onPress={openBounty} />
+            )}
             <AppButton
-              label={
-                opportunity === grant.id ? 'Hide opportunity details' : 'View opportunity details'
-              }
-              expanded={opportunity === grant.id}
-              onPress={() => inspectOpportunity(grant, false)}
+              label="Search catalog"
+              variant="outline"
+              onPress={() => setSubmittedTerm(term.trim())}
             />
             <AppButton
-              label="Compare project"
+              label="Saved"
               variant="outline"
-              onPress={() => inspectOpportunity(grant, true)}
+              selected={savedOnly}
+              onPress={() => setSavedOnly((prev) => !prev)}
             />
           </View>
-          {opportunity === grant.id && (
-            <OpportunityDetails
-              grantId={grant.id}
-              comparisonProjectId={activeProjectId}
-              showCompare={compareGrantId === grant.id}
-              onToggleCompare={() =>
-                setCompareGrantId((prev) => (prev === grant.id ? '' : grant.id))
-              }
-              api={api}
-              scope={scope}
-              projects={projects.data?.filter(
-                (project) => !project.archived && ['owner', 'editor'].includes(project.role)
-              )}
-              projectsError={projects.error}
-              reloadProjects={() => void projects.refetch()}
-              openAttempt={openAttempt}
-              openProjects={openProjects}
-            />
-          )}
-        </Card>
-      ))}
+          <View style={[styles.columns, desktop && styles.desktopColumns]}>
+            <View style={[styles.sideColumn, desktop && { width: '28%' }]}>
+              <View style={styles.rowWrap}>
+                {desktop ? (
+                  <AppText variant="h3">Filters</AppText>
+                ) : (
+                  <AppButton
+                    label="Filters"
+                    variant="outline"
+                    expanded={filtersOpen}
+                    onPress={() => setFiltersOpen(!filtersOpen)}
+                  />
+                )}
+                {hasFilters && (
+                  <AppButton label="Clear filters" variant="ghost" size="sm" onPress={reset} />
+                )}
+              </View>
+              {(desktop || filtersOpen) &&
+                [
+                  {
+                    label: 'Region',
+                    choices: availableRegions,
+                    values: selectedRegions,
+                    set: setSelectedRegions,
+                  },
+                  {
+                    label: 'Category',
+                    choices: availableCategories,
+                    values: selectedCategories,
+                    set: setSelectedCategories,
+                  },
+                ].map(
+                  ({ label, choices, values, set }) =>
+                    choices.length > 0 && (
+                      <View style={actionStyles.block} key={label}>
+                        <AppText variant="label">{label}</AppText>
+                        <View style={actionStyles.row}>
+                          {choices.map((choice) => (
+                            <AppButton
+                              key={choice}
+                              label={choice}
+                              size="sm"
+                              variant="outline"
+                              selected={values.includes(choice)}
+                              onPress={() => set((old) => toggleValue(old, choice))}
+                            />
+                          ))}
+                        </View>
+                      </View>
+                    )
+                )}
+            </View>
+            <View style={styles.mainColumn}>{grid}</View>
+          </View>
+        </>
+      )}
+      <ModalSheetLayout
+        visible={Boolean(selected)}
+        accessibilityLabel={selected?.title ?? ''}
+        title={selected?.title}
+        onClose={() => {
+          setOpportunity('');
+          setCompareGrantId('');
+        }}
+      >
+        <ScrollView
+          contentContainerStyle={[actionStyles.block, { padding: SPACING.lg }]}
+          keyboardShouldPersistTaps="handled"
+        >
+          {selected && details(selected.id)}
+        </ScrollView>
+      </ModalSheetLayout>
     </View>
   );
 }
@@ -304,9 +399,10 @@ function OpportunityDetails({
   const projectId =
     selected ||
     (projects?.some((project) => project.id === comparisonProjectId) ? comparisonProjectId : '');
+  const comparedProject = selected || comparisonProjectId;
   const query = useQuery({
-    queryKey: [...scope, 'opportunity', grantId, comparisonProjectId],
-    queryFn: () => api.grantDetail(grantId, comparisonProjectId || undefined),
+    queryKey: [...scope, 'opportunity', grantId, comparedProject],
+    queryFn: () => api.grantDetail(grantId, comparedProject || undefined),
   });
   const detail = query.data;
   async function create() {
@@ -326,6 +422,33 @@ function OpportunityDetails({
     openAttempt(created.id, created.grantId);
   }
 
+  const comparison =
+    comparedProject && detail?.comparison ? (
+      <View style={actionStyles.block}>
+        <AppText variant="label">
+          {detail.comparison.profileComplete
+            ? `Project comparison · ${detail.comparison.score}% match (${detail.comparison.projectName ?? 'Project'})`
+            : 'Complete all Project Profile fields to calculate match percentage'}
+        </AppText>
+        {detail.comparison.sectionComparisons.map((item) => (
+          <View key={item.sectionTitle} style={actionStyles.block}>
+            <AppText variant="label">{item.sectionTitle}</AppText>
+            <AppText color="muted">Grant: {item.grantText}</AppText>
+            <AppText color="primary">{'>>> vs. your project'}</AppText>
+            <AppText>Yours: {item.projectText}</AppText>
+          </View>
+        ))}
+        <AppText variant="label">Eligibility review</AppText>
+        {detail.comparison.eligibilityGates.map((gate) => (
+          <AppText key={gate.rule} color="muted">
+            {gate.rule}: {gate.detail}
+          </AppText>
+        ))}
+      </View>
+    ) : (
+      <AppText color="muted">Choose a project below to compare it with this opportunity.</AppText>
+    );
+
   return (
     <>
       <QueryMessage
@@ -343,47 +466,7 @@ function OpportunityDetails({
             size="sm"
             onPress={onToggleCompare}
           />
-          <ModalSheetLayout
-            visible={showCompare}
-            onClose={onToggleCompare}
-            title="Compare project"
-            accessibilityLabel="Project comparison"
-          >
-            <ScrollView
-              contentContainerStyle={[
-                actionStyles.block,
-                { paddingHorizontal: SPACING.lg, paddingBottom: SPACING.lg },
-              ]}
-            >
-              {comparisonProjectId && detail.comparison ? (
-                <>
-                  <AppText variant="label">
-                    {detail.comparison.profileComplete
-                      ? `Project comparison · ${detail.comparison.score}% match (${detail.comparison.projectName ?? 'Project'})`
-                      : 'Complete all Project Profile fields to calculate match percentage'}
-                  </AppText>
-                  {detail.comparison.sectionComparisons.map((item) => (
-                    <View key={item.sectionTitle} style={actionStyles.block}>
-                      <AppText variant="label">{item.sectionTitle}</AppText>
-                      <AppText color="muted">Grant: {item.grantText}</AppText>
-                      <AppText color="primary">{'>>> vs. your project'}</AppText>
-                      <AppText>Yours: {item.projectText}</AppText>
-                    </View>
-                  ))}
-                  <AppText variant="label">Eligibility review</AppText>
-                  {detail.comparison.eligibilityGates.map((gate) => (
-                    <AppText key={gate.rule} color="muted">
-                      {gate.rule}: {gate.detail}
-                    </AppText>
-                  ))}
-                </>
-              ) : (
-                <AppText color="muted">
-                  Choose a project in Discovery to compare it with this opportunity.
-                </AppText>
-              )}
-            </ScrollView>
-          </ModalSheetLayout>
+          {showCompare && comparison}
           <QueryMessage
             pending={!projects && !projectsError}
             error={projectsError}
@@ -424,59 +507,5 @@ function OpportunityDetails({
         </>
       )}
     </>
-  );
-}
-
-export function WorksPane({
-  api,
-  scope,
-  openAttempt,
-  openDiscovery,
-}: BaseProps & { openDiscovery: () => void }) {
-  const [term, setTerm] = useState('');
-  const query = useQuery({
-    queryKey: [...scope, 'attempts'],
-    queryFn: () => api.get<Attempt[]>('/attempts'),
-  });
-  const matches = query.data?.filter((record) =>
-    [record.title, record.grantTitle, record.status].some((value) =>
-      value.toLowerCase().includes(term.trim().toLowerCase())
-    )
-  );
-  return (
-    <View style={actionStyles.block}>
-      <AppText variant="h2">My Works</AppText>
-      <AppInput label="Search your work" value={term} onChangeText={setTerm} />
-      <QueryMessage
-        pending={query.isPending}
-        error={query.error}
-        retry={() => void query.refetch()}
-      />
-      {query.data && (
-        <AppButton
-          label="Pull latest attempts"
-          onPress={() => void query.refetch()}
-          isLoading={query.isFetching}
-        />
-      )}
-      {query.data?.length === 0 && (
-        <AppButton label="Find an opportunity" onPress={openDiscovery} />
-      )}
-      {Boolean(query.data?.length) && !matches?.length && (
-        <AppText>No attempts match this search.</AppText>
-      )}
-      {matches?.map((record) => (
-        <Card key={record.id}>
-          <AppText variant="h3">{record.title}</AppText>
-          <AppText color="muted">
-            {record.grantTitle} · {record.status} · {record.completionPct}% complete
-          </AppText>
-          <AppButton
-            label={'Open ' + record.title}
-            onPress={() => openAttempt(record.id, record.grantId)}
-          />
-        </Card>
-      ))}
-    </View>
   );
 }

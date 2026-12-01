@@ -27,7 +27,7 @@ export const PRODUCT_ROADMAP_STAGES: readonly ProductRoadmapStage[] = [
     shortLabel: 'Core',
     status: 'completed',
     headline: 'Workspace foundation complete',
-    detail: 'Structured project profiles, work-slot isolation, and local draft editing are active.',
+    detail: 'Create a reusable project profile and keep a separate draft for each application.',
     accent: 'verified',
   },
   {
@@ -36,8 +36,7 @@ export const PRODUCT_ROADMAP_STAGES: readonly ProductRoadmapStage[] = [
     shortLabel: 'Nav',
     status: 'completed',
     headline: 'Navigation & draft safeguards complete',
-    detail:
-      'Unified shell navigation, history bounds, and authored-draft readiness guards are in place.',
+    detail: 'Resume saved work and track which required sections are ready for review.',
     accent: 'pending',
   },
   {
@@ -46,8 +45,7 @@ export const PRODUCT_ROADMAP_STAGES: readonly ProductRoadmapStage[] = [
     shortLabel: 'Beta',
     status: 'current',
     headline: 'Beta is conducted, release coming soon',
-    detail:
-      'UI/UX refinement and interactive verification across workspace screens are underway before release.',
+    detail: 'Create a project, prepare applications, and share feedback before the public release.',
     accent: 'primary',
   },
   {
