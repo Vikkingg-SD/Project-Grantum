@@ -68,6 +68,10 @@ async function main() {
       formatDeadlineCountdown('today', nowMs) === 'Due today' &&
       formatDeadlineCountdown('2026-11-20', nowMs) === '5 days left'
   );
+  check(
+    'Given published deadline text When formatted Then no countdown is implied',
+    formatDeadlineCountdown('Not published', nowMs) === 'Not published'
+  );
 
   const draftingProgress = deriveApplicationProgress({
     grant: sampleGrant,

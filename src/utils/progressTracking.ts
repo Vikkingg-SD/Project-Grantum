@@ -124,7 +124,7 @@ export function formatDeadlineCountdown(rawDeadline: string, nowMs: number): str
     if (diffDays === 0) return 'Due today';
     return `${diffDays} ${diffDays === 1 ? 'day' : 'days'} left`;
   }
-  return `${trimmed} left`;
+  return trimmed;
 }
 
 export function deriveApplicationProgress(input: {

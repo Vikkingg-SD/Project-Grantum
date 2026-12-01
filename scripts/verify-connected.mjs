@@ -570,6 +570,7 @@ try {
   await capture(page, 'connected-export-dark-1440.png');
   await button(page, 'Switch to light theme').click();
   await choose(page, 'Progress Tracking');
+  await expect(page.getByText('Local test opportunity', { exact: true }).last()).toBeVisible();
   await capture(page, 'connected-progress-overview-1440.png');
   await expect(page.getByRole('heading', { name: 'Stage workplan', exact: true })).toBeVisible();
   await button(page, 'Mark done: Review itemized budget lines').click();
