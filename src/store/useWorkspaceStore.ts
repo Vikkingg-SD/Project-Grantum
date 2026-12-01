@@ -28,6 +28,7 @@ import type {
 import {
   addApplication,
   createDraftApplication,
+  emptyWorkspace,
   archiveProject,
   auditProjectProfile,
   canRolePerform,
@@ -68,7 +69,6 @@ export interface WorkspaceStoreState {
   userId: string;
   nickname: string;
   digestEnabled: boolean;
-  launchTourCompleted: boolean;
   supportPromptDismissedAt: string | null;
   supportPromptSeenInSession: boolean;
   readNotificationIds: string[];
@@ -115,8 +115,6 @@ export interface WorkspaceStoreState {
   setRole: (role: CoWorkRole) => void;
   setProjectRole: (projectId: string, role: CoWorkRole) => void;
   setPersonalSettings: (nickname: string, digestEnabled: boolean) => void;
-  completeLaunchTour: () => void;
-  setLaunchTourEnabled: (enabled: boolean) => void;
   markSupportPromptSeenInSession: () => void;
   resetSupportPromptSession: () => void;
   dismissSupportPrompt: (nowIso?: string) => void;
@@ -125,8 +123,10 @@ export interface WorkspaceStoreState {
   resolveAdminQueueItem: (id: string, status: 'approved' | 'rejected' | 'retried') => void;
 }
 
-const initialLoad = { slice: persistence.initial };
-const seedWorkspace = initialLoad.slice?.workspace ?? buildInitialWorkspace();
+const preview = ENV.DATA_SOURCE === 'mock';
+const initialLoad = { slice: preview ? persistence.initial : null };
+const seedWorkspace =
+  initialLoad.slice?.workspace ?? (preview ? buildInitialWorkspace() : emptyWorkspace());
 
 export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
   const persistState = (next: Partial<PersistedSlice>) => {
@@ -138,7 +138,6 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       projectRoles: next.projectRoles ?? current.projectRoles,
       nickname: next.nickname ?? current.nickname,
       digestEnabled: next.digestEnabled ?? current.digestEnabled,
-      launchTourCompleted: next.launchTourCompleted ?? current.launchTourCompleted,
       supportPromptDismissedAt:
         next.supportPromptDismissedAt !== undefined
           ? next.supportPromptDismissedAt
@@ -196,17 +195,16 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
 
   return {
     workspace: seedWorkspace,
-    activeProjectId: initialLoad.slice?.activeProjectId ?? 'project-1',
+    activeProjectId: initialLoad.slice?.activeProjectId ?? (preview ? 'project-1' : ''),
     activeRole: initialLoad.slice?.activeRole ?? 'owner',
     projectRoles: sanitizeProjectRoles(
       initialLoad.slice?.projectRoles,
       seedWorkspace.projects,
       initialLoad.slice?.activeRole ?? 'owner'
     ),
-    userId: 'usr_94f8a2c1',
-    nickname: initialLoad.slice?.nickname ?? 'Founder Lead',
+    userId: preview ? 'usr_94f8a2c1' : '',
+    nickname: initialLoad.slice?.nickname ?? (preview ? 'Founder Lead' : ''),
     digestEnabled: initialLoad.slice?.digestEnabled ?? true,
-    launchTourCompleted: initialLoad.slice?.launchTourCompleted === true,
     supportPromptDismissedAt: initialLoad.slice?.supportPromptDismissedAt ?? null,
     supportPromptSeenInSession: false,
     readNotificationIds: isNotificationReadIdList(initialLoad.slice?.readNotificationIds)
@@ -636,21 +634,6 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
         return { nickname: cleanName, digestEnabled, persistenceStatus };
       }),
 
-    completeLaunchTour: () =>
-      set((state) => {
-        if (state.launchTourCompleted) return state;
-        const persistenceStatus = persistState({ launchTourCompleted: true });
-        return { launchTourCompleted: true, persistenceStatus };
-      }),
-
-    setLaunchTourEnabled: (enabled) =>
-      set((state) => {
-        const launchTourCompleted = !enabled;
-        if (state.launchTourCompleted === launchTourCompleted) return state;
-        const persistenceStatus = persistState({ launchTourCompleted });
-        return { launchTourCompleted, persistenceStatus };
-      }),
-
     markSupportPromptSeenInSession: () =>
       set((state) =>
         state.supportPromptSeenInSession ? state : { supportPromptSeenInSession: true }
@@ -732,7 +715,6 @@ export async function hydrateWorkspace() {
       activeRole: slice.activeRole,
       nickname: slice.nickname,
       digestEnabled: slice.digestEnabled,
-      launchTourCompleted: slice.launchTourCompleted === true,
       supportPromptDismissedAt: slice.supportPromptDismissedAt ?? null,
       readNotificationIds: isNotificationReadIdList(slice.readNotificationIds)
         ? slice.readNotificationIds

@@ -16,10 +16,8 @@ export default function PersonalSettingsScreen() {
   const nickname = useWorkspaceStore((state) => state.nickname);
   const userId = useWorkspaceStore((state) => state.userId);
   const digestEnabled = useWorkspaceStore((state) => state.digestEnabled);
-  const launchTourCompleted = useWorkspaceStore((state) => state.launchTourCompleted);
   const persistenceStatus = useWorkspaceStore((state) => state.persistenceStatus);
   const setPersonalSettings = useWorkspaceStore((state) => state.setPersonalSettings);
-  const setLaunchTourEnabled = useWorkspaceStore((state) => state.setLaunchTourEnabled);
   const [name, setName] = useState(nickname);
   const [digest, setDigest] = useState(digestEnabled);
   const [notice, setNotice] = useState('');
@@ -43,16 +41,6 @@ export default function PersonalSettingsScreen() {
           <View style={styles.rowBetween}>
             <AppText>Deadline and sync digest</AppText>
             <ToggleSwitch label="Deadline and sync digest" checked={digest} onChange={setDigest} />
-          </View>
-          <View style={styles.rowBetween}>
-            <AppText>Show onboarding slides at launch</AppText>
-            <ToggleSwitch
-              label="Show onboarding slides at launch"
-              checked={!launchTourCompleted}
-              onChange={(next) => {
-                setLaunchTourEnabled(next);
-              }}
-            />
           </View>
           <AppText variant="caption" color="muted">
             Preferences save automatically. Push notification delivery will activate once connected.

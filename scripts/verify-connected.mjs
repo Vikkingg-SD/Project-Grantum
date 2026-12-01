@@ -134,6 +134,10 @@ function button(page, name) {
 
 async function signIn(page, value, url = site) {
   await page.goto(url, { timeout: 150000 });
+  if (url === site) {
+    await expect(page.getByTestId('onboarding-card')).toBeVisible({ timeout: 150000 });
+    await button(page, 'Skip tour').click();
+  }
   await expect(button(page, 'Sign in')).toBeVisible({ timeout: 150000 });
   await button(page, 'Sign in').click();
   await page.getByLabel('Email address', { exact: true }).fill(value.email);
@@ -156,9 +160,47 @@ async function fillProject(page, name, type, role) {
   await button(page, role).click();
 }
 
-async function startSignup(page) {
-  await page.goto(site, { timeout: 150000 });
+async function startSignup(page, variant) {
+  const apiRequests = [];
+  const trackApi = (request) => {
+    if (request.url().startsWith(backend + '/api/')) apiRequests.push(request.url());
+  };
+  page.on('request', trackApi);
+  try {
+    await page.goto(site, { timeout: 150000 });
+    await expect(page).toHaveURL(/\/onboarding$/, { timeout: 150000 });
+    await expect(
+      page.getByRole('heading', { name: 'Explore funding opportunities.' })
+    ).toBeVisible();
+    await capture(page, `launch-tour-first-${variant}.png`);
+    await expect(button(page, 'Back')).toBeDisabled();
+    await button(page, 'Next').click();
+    await expect(
+      page.getByRole('heading', { name: 'Give every requirement a place in your draft.' })
+    ).toBeVisible();
+    await button(page, 'Back').click();
+    await expect(
+      page.getByRole('heading', { name: 'Explore funding opportunities.' })
+    ).toBeVisible();
+    await button(page, 'Next').click();
+    await button(page, 'Next').click();
+    await expect(
+      page.getByRole('heading', { name: 'Check your sections before the final review.' })
+    ).toBeVisible();
+    await expect(button(page, 'Continue')).toBeEnabled();
+    await expect(page.getByText(/sample workspace/i)).toHaveCount(0);
+    assert.equal(apiRequests.length, 0, 'The launch slides never fetch catalog data');
+    await capture(page, `launch-tour-last-${variant}.png`);
+    await button(page, 'Continue').click();
+  } finally {
+    page.off('request', trackApi);
+  }
   await expect(button(page, 'Get started')).toBeVisible({ timeout: 150000 });
+  await expect(page.getByRole('link', { name: 'Contact support' })).toHaveAttribute(
+    'href',
+    /^mailto:grantumoff@gmail\.com$/
+  );
+  await capture(page, `launch-tour-auth-entry-${variant}.png`);
   await button(page, 'Get started').click();
   await expect(page).toHaveURL(/\/signup$/);
   await expect(page.getByRole('heading', { name: 'Create your Grantum account' })).toBeVisible();
@@ -176,7 +218,7 @@ async function googleOnboarding(browser) {
   await context.route('https://unpkg.com/material-components-web@10/**', (route) => route.abort());
   const page = await context.newPage();
   inspect(page);
-  await startSignup(page);
+  await startSignup(page, '320-dark');
   await expect(button(page, 'R&D')).toBeVisible();
   await expect(button(page, 'Create account')).toBeDisabled();
   await capture(page, 'onboarding-signup-320-dark.png');
@@ -235,8 +277,27 @@ async function googleOnboarding(browser) {
   await context.close();
 }
 
-async function choose(page, tab, heading = tab) {
-  await button(page, tab).click();
+const sectionHeadings = {
+  Discovery: 'Find your next opportunity',
+  Drafting: 'Drafting workspace',
+  Audit: 'Application check',
+  Export: 'Review & export',
+  'Progress Tracking': 'Progress-Tracking',
+  'Form Templates': 'Form templates',
+};
+
+async function choose(page, tab, heading = sectionHeadings[tab] ?? tab) {
+  if (['Discovery', 'Drafting', 'Audit', 'Export', 'Progress Tracking'].includes(tab)) {
+    const name = tab === 'Progress Tracking' ? 'Progress-Tracking' : tab;
+    await page.getByRole('tab', { name, exact: true }).last().click();
+  } else if (tab === 'Form Templates') {
+    await button(page, 'Form templates').click();
+  } else if (tab === 'Settings') {
+    await button(page, 'Account menu').click();
+    await button(page, 'Personal settings').click();
+  } else {
+    await button(page, tab).click();
+  }
   await expect(page.getByRole('heading', { name: heading, exact: true }).last()).toBeVisible({
     timeout: 30000,
   });
@@ -249,7 +310,7 @@ async function capture(page, name) {
 async function createAttempt(page, title) {
   await choose(page, 'Discovery');
   await button(page, 'Connected verification project').first().click();
-  await page.getByRole('button', { name: 'View opportunity details', exact: true }).first().click();
+  await page.getByRole('button', { name: 'View details', exact: true }).first().click();
   await page.getByLabel('Attempt name', { exact: true }).fill(title);
   await button(page, 'Start application attempt').click();
   await expect(page.getByRole('heading', { name: title, exact: true }).last()).toBeVisible({
@@ -305,7 +366,7 @@ try {
   });
   const page = await desktop.newPage();
   inspect(page);
-  await startSignup(page);
+  await startSignup(page, '1440-light');
   await expect(button(page, 'Startup')).toBeVisible();
   await capture(page, 'onboarding-signup-1440-light.png');
   const email = randomUUID() + '@example.test';
@@ -321,6 +382,49 @@ try {
   await expect(page.getByRole('heading', { name: 'Welcome back, Grant applicant.' })).toBeVisible({
     timeout: 30000,
   });
+  const dashboard = page.getByTestId('connected-dashboard').last();
+  await expect(page.getByRole('tab', { name: 'Dashboard', selected: true }).last()).toBeVisible();
+  await expect(button(page, 'Account menu')).toBeVisible();
+  await expect(dashboard.getByTestId('dashboard-hero-band')).toBeVisible();
+  await expect(dashboard.getByTestId('product-roadmap-track')).toBeVisible();
+  await expect(dashboard.getByRole('heading', { name: 'Recommended opportunities' })).toBeVisible();
+  await expect(dashboard.getByLabel('Search grants')).toBeVisible();
+  await button(dashboard, 'Switch project / application').click();
+  await expect(dashboard.getByTestId('workspace-context-switcher-panel')).toContainText(
+    'No complete project profiles yet.'
+  );
+  await button(dashboard, 'Switch project / application').click();
+  await capture(page, 'live-dashboard-1440-light.png');
+  await button(page, 'Switch to dark theme').click();
+  await capture(page, 'live-dashboard-1440-dark.png');
+  await page.setViewportSize({ width: 320, height: 812 });
+  await expect(
+    dashboard.getByRole('heading', { name: 'Welcome back, Grant applicant.' })
+  ).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'Dashboard', selected: true }).last()).toBeVisible();
+  assert(
+    await page.evaluate(
+      () => globalThis.document.documentElement.scrollWidth <= globalThis.innerWidth + 1
+    )
+  );
+  await capture(page, 'live-dashboard-320-dark.png');
+  const compare = dashboard.getByRole('button', { name: /Compare project/ }).first();
+  await compare.click();
+  const details = page.getByTestId('modal-sheet').last();
+  await expect(
+    details.getByText('Choose a project below to compare it with this opportunity.')
+  ).toBeVisible();
+  await button(details, 'Connected verification project').click();
+  await expect(details.getByText('Eligibility review', { exact: true })).toBeVisible();
+  await button(details, 'Start application attempt').scrollIntoViewIfNeeded();
+  await expect(button(details, 'Start application attempt')).toBeInViewport();
+  await capture(page, 'dashboard-comparison-320-dark.png');
+  await button(details, 'Close').click();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await button(page, 'Switch to light theme').click();
+  checks.push(
+    'Connected workspace shell and Dashboard preserve the shared layout at desktop and phone widths'
+  );
   await expect(button(page, 'Continue drafting')).toHaveCount(0);
   await expect(page.getByText('Saved', { exact: true })).toHaveCount(0);
   const account = await emailIdentity(email, password, 'signInWithPassword');
@@ -329,13 +433,38 @@ try {
   assert.equal(starter[0].projectType, 'Startup');
   assert.equal(starter[0].projectRole, 'Founder');
   await googleOnboarding(browser);
-  checks.push('Email signup, validation, persisted starter project and Google emulator onboarding');
+  checks.push(
+    'Launch slides, connected account handoff, email signup and Google emulator onboarding'
+  );
 
-  await choose(page, 'Project Profile');
-  await button(page, 'Connected verification project').click();
+  for (const section of ['Drafting', 'Audit', 'Export', 'Progress Tracking', 'Form Templates']) {
+    await choose(page, section);
+    await expect(page).toHaveURL(
+      (url) =>
+        url.searchParams.get('view') === 'Application' &&
+        url.searchParams.get('section') === section &&
+        !url.searchParams.has('attemptId')
+    );
+    await expect(
+      page.getByRole('heading', { name: 'No application selected' }).last()
+    ).toBeVisible();
+  }
+  await page.goBack();
   await expect(
-    page.getByRole('heading', { name: 'Connected verification project' }).last()
+    page.getByRole('heading', { name: 'Progress-Tracking', exact: true }).last()
   ).toBeVisible();
+  checks.push(
+    'Each application entry preserves its destination and browser Back with no application'
+  );
+
+  await choose(page, 'My Works');
+  await expect(page.getByRole('heading', { name: 'Applications (0)' }).last()).toBeVisible();
+  await button(page, 'Open Connected verification project profile').click();
+  await expect(page.getByRole('heading', { name: 'Project details' }).last()).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Profile checklist' }).last()).toBeVisible();
+  await button(page, 'Edit project description').click();
+  await expect(page.getByLabel('Project description', { exact: true })).toBeFocused();
+  await capture(page, 'connected-project-profile-1440.png');
   await page
     .getByLabel('Project description', { exact: true })
     .fill('Expanded project scope in PostgreSQL.');
@@ -348,11 +477,14 @@ try {
 
   await choose(page, 'Discovery');
   await expect(button(page, /Continue chosen application/)).toHaveCount(0);
-  await expect(page.getByText('Choose a project to match', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('Complete profile to match', { exact: true }).first()).toBeVisible();
   await button(page, 'Connected verification project').click();
   await expect(page.getByText('Complete profile to match', { exact: true }).first()).toBeVisible();
-  await button(page, 'Compare project').first().click();
-  const comparison = page.getByTestId('modal-sheet');
+  await page
+    .getByRole('button', { name: /Compare project/ })
+    .first()
+    .click();
+  const comparison = page.getByTestId('modal-sheet').last();
   await expect(comparison.getByText('>>> vs. your project', { exact: true }).first()).toBeVisible();
   await expect(comparison.getByText('Eligibility review', { exact: true })).toBeVisible();
   await capture(page, 'connected-comparison-1440.png');
@@ -381,7 +513,9 @@ try {
     page.getByRole('heading', { name: 'Climate Resilience Infrastructure' }).last()
   ).toBeVisible();
 
+  await capture(page, 'connected-discovery-1440.png');
   await createAttempt(page, 'First verified attempt');
+  await capture(page, 'connected-drafting-1440.png');
   await expect(
     page.getByText('Pinned project profile · Revision #3', { exact: true })
   ).toBeVisible();
@@ -404,10 +538,12 @@ try {
       url.searchParams.get('view') === 'Application' &&
       url.searchParams.get('attemptId') === chosenAttemptId
   );
+  const firstHref = page.url();
   await choose(page, 'Form Templates');
   await button(page, 'Pitch deck').click();
   await button(page, 'Save template changes').click();
-  await expect(page.getByText(/Revision 3 · drafting/)).toBeVisible();
+  await expect(page.getByTestId('attempt-record-summary').last()).toContainText('Revision 3');
+  await capture(page, 'connected-templates-1440.png');
   await choose(page, 'Export');
   await button(page, 'Load compiled bundle into export narrative').click();
   const narrativeInput = page.getByLabel('Export narrative', { exact: true });
@@ -415,11 +551,12 @@ try {
     (await narrativeInput.inputValue()) + '\n\nCustom export summary line.'
   );
   await button(page, 'Save export narrative').click();
-  await expect(page.getByText(/Revision 4 · drafting/)).toBeVisible();
-  const firstHref = page.url();
+  await expect(page.getByTestId('attempt-record-summary').last()).toContainText('Revision 4');
   await choose(page, 'Audit');
+  await expect(page).toHaveURL((url) => url.searchParams.get('section') === 'Audit');
   await button(page, 'Run draft audit').click();
   await expect(page.getByText(/Revision 4 · 100% · Current/)).toBeVisible();
+  await capture(page, 'connected-audit-1440.png');
   await choose(page, 'Export');
   const downloadPromise = page.waitForEvent('download');
   await button(page, 'Download Markdown').click();
@@ -429,10 +566,12 @@ try {
   assert(markdown.includes('Custom export summary line.'));
   assert(markdown.includes('Saved field for Mission'));
   await capture(page, 'connected-export-1440.png');
-  await button(page, 'Dark theme').click();
+  await button(page, 'Switch to dark theme').click();
   await capture(page, 'connected-export-dark-1440.png');
-  await button(page, 'Light theme').click();
+  await button(page, 'Switch to light theme').click();
   await choose(page, 'Progress Tracking');
+  await expect(page.getByText('Local test opportunity', { exact: true }).last()).toBeVisible();
+  await capture(page, 'connected-progress-overview-1440.png');
   await expect(page.getByRole('heading', { name: 'Stage workplan', exact: true })).toBeVisible();
   await button(page, 'Mark done: Review itemized budget lines').click();
   await expect(page.getByText('Review itemized budget lines · 0% · marked done')).toBeVisible();
@@ -446,6 +585,68 @@ try {
   await choose(page, 'My Works');
   await expect(button(page, 'Open First verified attempt')).toBeVisible();
   await expect(button(page, 'Open Second verified attempt')).toBeVisible();
+  await capture(page, 'connected-my-works-1440.png');
+  await page.setViewportSize({ width: 320, height: 812 });
+  await capture(page, 'connected-my-works-320.png');
+  await expect
+    .poll(
+      async () => {
+        return page.evaluate(() => {
+          const { document, innerWidth } = globalThis;
+          const overflow = document.documentElement.scrollWidth - innerWidth;
+          if (overflow <= 1) return { overflow: 0, offenders: [] };
+          const offenders = Array.from(document.querySelectorAll('[data-testid], button'))
+            .filter((element) => element.getBoundingClientRect().right > innerWidth + 1)
+            .slice(0, 10)
+            .map(
+              (element) => element.getAttribute('data-testid') ?? element.getAttribute('aria-label')
+            );
+          return { overflow, offenders };
+        });
+      },
+      { message: 'My Works fits 320px after responsive layout settles' }
+    )
+    .toEqual({ overflow: 0, offenders: [] });
+  await capture(page, 'connected-my-works-320.png');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const deepLinkPage = await desktop.newPage();
+  inspect(deepLinkPage);
+  await deepLinkPage.route(
+    (url) => url.pathname === '/api/v1/attempts' && url.searchParams.has('limit'),
+    (route) => {
+      const url = new URL(route.request().url());
+      url.searchParams.set('limit', '1');
+      return route.continue({ url: url.href });
+    }
+  );
+  const progressLink =
+    site + '/grants/' + encodeURIComponent(chosenAttempt.grantId) + '/post-award-tracker';
+  await signIn(deepLinkPage, account, progressLink);
+  await expect(deepLinkPage).toHaveURL(
+    (url) =>
+      url.searchParams.get('view') === 'Application' &&
+      url.searchParams.get('grantId') === chosenAttempt.grantId &&
+      url.searchParams.get('section') === 'Progress Tracking' &&
+      !url.searchParams.has('attemptId')
+  );
+  await deepLinkPage.setViewportSize({ width: 320, height: 812 });
+  await expect(deepLinkPage.getByRole('heading', { name: 'Choose an application' })).toBeVisible();
+  await expect(button(deepLinkPage, 'Load more applications')).toBeVisible();
+  await expect(button(deepLinkPage, 'Open First verified attempt')).toHaveCount(0);
+  await button(deepLinkPage, 'Load more applications').click();
+  await expect(button(deepLinkPage, 'Open First verified attempt')).toBeVisible();
+  await capture(deepLinkPage, 'connected-application-picker-320.png');
+  await button(deepLinkPage, 'Open First verified attempt').click();
+  await expect(deepLinkPage.getByRole('heading', { name: 'Stage workplan' }).last()).toBeVisible();
+  await expect(deepLinkPage).toHaveURL(
+    (url) =>
+      url.searchParams.get('attemptId') === chosenAttemptId &&
+      url.searchParams.get('section') === 'Progress Tracking'
+  );
+  await deepLinkPage.close();
+  checks.push(
+    'Legacy award deep link restores the section after sign-in and opens an exact authorized attempt from a later API page at 320px'
+  );
   await button(page, 'Open First verified attempt').click();
   await expect(page.getByLabel('Mission', { exact: true })).toHaveValue('Saved field for Mission');
   checks.push('Multiple attempt creation and persisted case-specific data');
@@ -504,7 +705,7 @@ try {
     note: 'Add a link to the current notice.',
     version: source.version,
   });
-  await button(page, 'Dashboard').click();
+  await page.getByRole('tab', { name: 'Dashboard', exact: true }).last().click();
   await expect(page.getByRole('heading', { name: 'Suggest a funding source' })).toHaveCount(0);
   await choose(page, 'Bounty Hunt');
   await expect(page.getByText('Add a link to the current notice.', { exact: true })).toBeVisible();
@@ -588,6 +789,7 @@ try {
     'Live collaborator conflict preservation and removal of cached draft after access denial'
   );
 
+  await button(page, 'Account menu').click();
   await button(page, 'Sign out').click();
   await expect(button(page, 'Get started')).toBeVisible();
   await signIn(page, account);

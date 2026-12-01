@@ -8,11 +8,11 @@ import { AppButton } from '@/components/atoms/AppButton';
 import { useGrants } from '@/api/hooks/useGrants';
 import { useTheme } from '@/hooks/useTheme';
 import { useReduceMotion } from '@/hooks/useReduceMotion';
+import { ENV } from '@/config/env';
 import { LAYOUT } from '@/config/layout';
 import { MOTION } from '@/config/motion';
 import { RADIUS, SPACING } from '@/config/theme';
 import { useLayoutMetrics } from '@/hooks/useLayoutMetrics';
-import { useWorkspaceStore } from '@/store/useWorkspaceStore';
 import { workspaceReturnPath } from '@/utils/workspaceReturn';
 
 const slides = [
@@ -42,8 +42,8 @@ export default function OnboardingScreen() {
   }>();
   const isReplay = replay === '1' || (Array.isArray(replay) && replay[0] === '1');
   const replayReturnPath = isReplay && returnTo ? workspaceReturnPath(returnTo) : null;
-  const grants = useGrants();
-  const completeLaunchTour = useWorkspaceStore((state) => state.completeLaunchTour);
+  const preview = ENV.DATA_SOURCE === 'mock';
+  const grants = useGrants(undefined, preview && !replayReturnPath);
   const [slideOpacity] = useState(() => new Animated.Value(1));
   const mounted = useRef(false);
   const slide = slides[index];
@@ -72,7 +72,10 @@ export default function OnboardingScreen() {
   }, [index, reduceMotion, slideOpacity]);
 
   const finish = () => {
-    if (!isReplay) completeLaunchTour();
+    if (!preview) {
+      router.replace('/connected');
+      return;
+    }
     if (replayReturnPath && replayReturnPath !== '/dashboard') {
       router.replace(replayReturnPath);
       return;
@@ -109,7 +112,7 @@ export default function OnboardingScreen() {
                 color="primary"
                 numberOfLines={1}
               >
-                {String(index + 1).padStart(2, '0')} / 03
+                {String(index + 1).padStart(2, '0')} / {String(slides.length).padStart(2, '0')}
               </AppText>
             </View>
             <View style={styles.skipSlot}>
@@ -157,10 +160,10 @@ export default function OnboardingScreen() {
               onPress={() => setIndex((current) => Math.max(0, current - 1))}
             />
             <AppButton
-              label={final ? (isReplay ? 'Finish tour' : 'Explore sample workspace') : 'Next'}
+              label={final ? (preview ? 'Finish tour' : 'Continue') : 'Next'}
               variant="primary"
-              isLoading={final && !replayReturnPath && grants.isPending}
-              disabled={final && !replayReturnPath && !grants.data?.length}
+              isLoading={final && preview && !replayReturnPath && grants.isPending}
+              disabled={final && preview && !replayReturnPath && !grants.data?.length}
               onPress={() => {
                 if (!final) {
                   setIndex((current) => current + 1);
@@ -171,18 +174,20 @@ export default function OnboardingScreen() {
             />
           </View>
 
-          {(grants.isError || (!grants.isPending && !grants.data?.length)) && (
-            <EmptyStateLayout
-              title={grants.isError ? 'Instrument fault' : 'No opportunities found'}
-              description={
-                grants.error?.message ?? 'There are no matching opportunities available.'
-              }
-              ctaLabel="Try again"
-              onCtaPress={() => {
-                void grants.refetch();
-              }}
-            />
-          )}
+          {preview &&
+            !replayReturnPath &&
+            (grants.isError || (!grants.isPending && !grants.data?.length)) && (
+              <EmptyStateLayout
+                title={grants.isError ? 'Instrument fault' : 'No opportunities found'}
+                description={
+                  grants.error?.message ?? 'There are no matching opportunities available.'
+                }
+                ctaLabel="Try again"
+                onCtaPress={() => {
+                  void grants.refetch();
+                }}
+              />
+            )}
         </View>
       </View>
     </ScreenContainer>

@@ -25,7 +25,7 @@ import {
   type GrantDetailTab,
 } from '@/components/organisms/GrantDetailModalSheet';
 import { WorkspaceStudioBar } from '@/components/organisms/WorkspaceStudioBar';
-import { ProductRoadmapTrack } from '@/components/organisms/ProductRoadmapTrack';
+import { DashboardHeader } from '@/components/organisms/DashboardHeader';
 import { FeedbackAboutModal } from '@/components/organisms/FeedbackAboutModal';
 import { SupportGrantumModal } from '@/components/organisms/SupportGrantumModal';
 import { useGrants } from '@/api/hooks/useGrants';
@@ -36,7 +36,6 @@ import { useWorkbenchStore } from '@/store/useWorkbenchStore';
 import { useWorkspaceStore } from '@/store/useWorkspaceStore';
 import { useTheme } from '@/hooks/useTheme';
 import { SPACING } from '@/config/theme';
-import { useLayoutMetrics } from '@/hooks/useLayoutMetrics';
 import { DASHBOARD_COPY } from '@/config/copy';
 import {
   deriveDashboardPipeline,
@@ -61,7 +60,6 @@ export default function DashboardScreen() {
   const router = useRouter();
   const profileReadiness = useProfileReadiness();
   const theme = useTheme();
-  const { mobile, effectiveWidth } = useLayoutMetrics();
   const [query, setQuery] = useState('');
   const [activityOpen, setActivityOpen] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
@@ -289,27 +287,7 @@ export default function DashboardScreen() {
   return (
     <ScreenContainer>
       <View style={styles.content}>
-        {mobile ? (
-          <View style={styles.mobileHeaderStack}>
-            <CenteredHeading title="Your workspace" variant="h1" leading={bellButton} />
-            <ProductRoadmapTrack compact />
-          </View>
-        ) : (
-          <View testID="dashboard-hero-band" style={styles.heroBand}>
-            <View style={styles.greetingColumn}>
-              {bellButton}
-              <AppText
-                variant={effectiveWidth >= 1024 ? 'display' : 'h1'}
-                style={styles.greetingHeading}
-              >
-                {greetingText}
-              </AppText>
-            </View>
-            <View style={styles.roadmapColumn}>
-              <ProductRoadmapTrack />
-            </View>
-          </View>
-        )}
+        <DashboardHeader greeting={greetingText} notifications={bellButton} />
         {active ? (
           <HeroContinueCard
             projectTitle={active.title}
@@ -467,30 +445,6 @@ export default function DashboardScreen() {
 
 const styles = StyleSheet.create({
   content: { gap: SPACING.lg },
-  mobileHeaderStack: { gap: SPACING.md },
-  heroBand: {
-    width: '100%',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: SPACING.xl,
-  },
-  greetingColumn: {
-    flex: 1,
-    minWidth: 0,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: SPACING.md,
-  },
-  greetingHeading: {
-    flex: 1,
-    minWidth: 0,
-  },
-  roadmapColumn: {
-    flex: 1.25,
-    minWidth: 320,
-    maxWidth: 600,
-  },
   modalScroll: { flexGrow: 0 },
   modalBody: { padding: SPACING.lg, paddingBottom: SPACING['2xl'], gap: SPACING.lg },
   inbox: { alignSelf: 'stretch' },

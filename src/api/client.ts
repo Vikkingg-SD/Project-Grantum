@@ -21,7 +21,12 @@ type ClientOptions = {
 export function createApiClient({ baseUrl, timeoutMs, getToken, fetcher = fetch }: ClientOptions) {
   return async function request<T>(
     path: string,
-    options: { method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'; body?: unknown; public?: boolean } = {}
+    options: {
+      method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+      body?: unknown;
+      public?: boolean;
+      readHeaders?: (headers: Headers) => void;
+    } = {}
   ): Promise<T> {
     if (!/^https?:\/\//i.test(baseUrl) || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
       throw new ApiError('Configure an HTTP(S) API base URL and a positive timeout.', 0, 'CONFIG');
@@ -49,6 +54,7 @@ export function createApiClient({ baseUrl, timeoutMs, getToken, fetcher = fetch 
             : `Request failed (${response.status}).`;
         throw new ApiError(message, response.status, 'HTTP_ERROR');
       }
+      options.readHeaders?.(response.headers);
       if (response.status === 204) return undefined as T;
       try {
         return (await response.json()) as T;

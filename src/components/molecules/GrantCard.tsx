@@ -25,6 +25,7 @@ export interface GrantCardProps {
   activeFilters?: GrantFilters;
   saved?: boolean;
   onToggleSave?: (grant: Grant) => void;
+  hideUnknownFacets?: boolean;
 }
 
 export const GrantCard = memo(function GrantCard({
@@ -36,11 +37,14 @@ export const GrantCard = memo(function GrantCard({
   activeFilters,
   saved = false,
   onToggleSave,
+  hideUnknownFacets,
 }: GrantCardProps) {
   const mode = useThemeStore((state) => state.mode);
   const theme = PALETTE[mode];
   const { effectiveWidth: width } = useLayoutMetrics();
-  const facetTags = extractGrantTags(grant);
+  const facetTags = extractGrantTags(grant).filter(
+    (tag) => !hideUnknownFacets || tag.value !== 'Unspecified'
+  );
   const resolvedScore = matchScore === undefined ? grant.matchPct : matchScore;
   const hasComputedMatch = resolvedScore !== null && Number.isFinite(resolvedScore);
 
@@ -51,7 +55,7 @@ export const GrantCard = memo(function GrantCard({
           variant="caption"
           numberOfLines={1}
           ellipsizeMode="tail"
-          style={{ flex: 1, minWidth: 0 }}
+          style={styles.funder}
           color="muted"
         >
           {grant.funder}
@@ -104,15 +108,17 @@ export const GrantCard = memo(function GrantCard({
           </AppText>
         </View>
       </View>
-      <View testID={`grant-card-tags-${grant.id}`} style={styles.tagsRow}>
-        {facetTags.map((tag) => (
-          <StatusBadge
-            key={tag.facet}
-            label={tag.label}
-            variant={isGrantTagHighlighted(tag, activeFilters) ? 'brand' : 'neutral'}
-          />
-        ))}
-      </View>
+      {facetTags.length > 0 && (
+        <View testID={`grant-card-tags-${grant.id}`} style={styles.tagsRow}>
+          {facetTags.map((tag) => (
+            <StatusBadge
+              key={tag.facet}
+              label={tag.label}
+              variant={isGrantTagHighlighted(tag, activeFilters) ? 'brand' : 'neutral'}
+            />
+          ))}
+        </View>
+      )}
       <View
         style={[
           styles.footer,
@@ -153,11 +159,13 @@ const styles = StyleSheet.create({
   },
   header: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
     gap: SPACING.sm,
     marginBottom: SPACING.md,
   },
+  funder: { flex: 1, minWidth: 96 },
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',

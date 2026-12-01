@@ -4,15 +4,31 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-const { releaseEnvironment, prepareOutput } = require('./build-public-web.cjs');
+const { prepareOutput } = require('./build-public-web.cjs');
+const { releaseEnvironment } = require('./build-connected-web.cjs');
 
-const environment = releaseEnvironment({
-  EXPO_PUBLIC_DATA_SOURCE: 'api',
-  EXPO_PUBLIC_API_BASE_URL: 'https://private.invalid',
+const config = {
+  EXPO_PUBLIC_API_BASE_URL: 'https://api.grantum.example',
+  EXPO_PUBLIC_FIREBASE_PROJECT_ID: 'grantum-verification',
+  EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN: 'grantum-verification.firebaseapp.com',
+  EXPO_PUBLIC_FIREBASE_API_KEY: 'verification-key',
   EXPO_NO_DOTENV: '0',
-});
-assert.equal(environment.EXPO_PUBLIC_DATA_SOURCE, 'mock');
-assert.equal(environment.EXPO_PUBLIC_API_BASE_URL, '');
+};
+assert.throws(() => releaseEnvironment({}));
+for (const overrides of [
+  { EXPO_PUBLIC_API_BASE_URL: 'http://api.grantum.example' },
+  { EXPO_PUBLIC_API_BASE_URL: 'https://127.0.0.1:5050' },
+  { EXPO_PUBLIC_API_BASE_URL: 'https://[::1]' },
+  { EXPO_PUBLIC_API_BASE_URL: 'https://localhost.' },
+  { EXPO_PUBLIC_DATA_SOURCE: 'mock' },
+  { EXPO_PUBLIC_FIREBASE_PROJECT_ID: 'demo-grantum-local' },
+  { EXPO_PUBLIC_FIREBASE_EMULATOR_ORIGIN: 'http://127.0.0.1:59099' },
+]) {
+  assert.throws(() => releaseEnvironment({ ...config, ...overrides }));
+}
+const environment = releaseEnvironment(config);
+assert.equal(environment.EXPO_PUBLIC_DATA_SOURCE, 'api');
+assert.equal(environment.EXPO_PUBLIC_API_BASE_URL, config.EXPO_PUBLIC_API_BASE_URL);
 assert.equal(environment.EXPO_NO_DOTENV, '1');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'grantum-public-release-'));
 try {
@@ -37,7 +53,7 @@ try {
   assert.ok(config.routes.some((r) => r.handle === 'filesystem'));
   assert.equal(config.routes.at(-1).dest, '/index.html');
   process.stdout.write(
-    'PASS Given a public release When built and packaged Then sample mode is enforced, private files are excluded and deep links retain SPA routing\n'
+    'PASS Given a public release When built and packaged Then connected settings are required, private files are excluded and deep links retain SPA routing\n'
   );
 } finally {
   fs.rmSync(root, { recursive: true, force: true });

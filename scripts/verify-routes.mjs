@@ -14,12 +14,12 @@ const require = createRequire(path.join(root, 'package.json'));
 const runtimePolicy = require('./scripts/runtime-policy.cjs');
 const runtime = runtimePolicy.loadPolicy();
 const leaves = [
-  'dashboard',
-  'discovery-studio',
-  'drafting',
-  'audit-studio',
-  'export-humanizer',
-  'progress-tracking',
+  ['dashboard', 'Dashboard', 'Dashboard'],
+  ['discovery-studio', 'Discovery', 'Discovery'],
+  ['drafting', 'Drafting', 'Application', 'Drafting'],
+  ['audit-studio', 'Audit', 'Application', 'Audit'],
+  ['export-humanizer', 'Export', 'Application', 'Export'],
+  ['progress-tracking', 'ProgressTracking', 'Application', 'Progress Tracking'],
 ];
 let passed = 0;
 const check = async (name, action) => {
@@ -29,19 +29,32 @@ const check = async (name, action) => {
 };
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
 
-await check('route tree uses six pure screen re-exports and no legacy tabs', () => {
-  assert.equal(fs.existsSync(path.join(root, 'app/(tabs)')), false);
-  for (const leaf of leaves) {
+function checkScreenRoute(file, screen, view, section) {
+  const source = read(file);
+  assert.ok(source.includes(`import ${screen}Screen from '@/screens/${screen}Screen';`));
+  assert.ok(source.includes(`export default withConnectedRoute(${screen}Screen,`));
+  assert.ok(source.includes(`view: '${view}'`));
+  if (section) assert.ok(source.includes(`section: '${section}'`));
+}
+
+await check(
+  'six grant routes name their connected destination and keep their preview screens',
+  () => {
+    assert.equal(fs.existsSync(path.join(root, 'app/(tabs)')), false);
+    for (const [leaf, screen, view, section] of leaves) {
+      checkScreenRoute(`app/grants/[grantID]/${leaf}.tsx`, screen, view, section);
+    }
     assert.match(
-      read(`app/grants/[grantID]/${leaf}.tsx`),
-      /^export \{ default \} from '@\/screens\/\w+Screen';\s*$/
+      read('app/grants/[grantID]/post-award-tracker.tsx'),
+      /section: 'Progress Tracking'/
     );
+    assert.match(read('app/index.tsx'), /<Redirect href="\/onboarding" \/>/);
+    assert.doesNotMatch(read('app/onboarding.tsx'), /Redirect/);
+    assert.match(read('app/grants/[grantID]/index.tsx'), /Redirect/);
+    assert.match(read('app/dashboard.tsx'), /useGrants/);
+    assert.match(read('src/screens/NotFoundScreen.tsx'), /router.replace\('\/dashboard'\)/);
   }
-  assert.match(read('app/index.tsx'), /tourCompleted \? '\/dashboard' : '\/onboarding'/);
-  assert.match(read('app/grants/[grantID]/index.tsx'), /Redirect/);
-  assert.match(read('app/dashboard.tsx'), /useGrants/);
-  assert.match(read('src/screens/NotFoundScreen.tsx'), /router.replace\('\/dashboard'\)/);
-});
+);
 await check('grant identity and history have a single route owner', () => {
   assert.doesNotMatch(read('src/config/constants.ts'), /HISTORY_CAP/);
   for (const name of ['Drafting', 'Audit', 'Export', 'ProgressTracking']) {
@@ -51,19 +64,16 @@ await check('grant identity and history have a single route owner', () => {
 });
 
 await check('workspace workflows have independent page routes', () => {
-  for (const [leaf, screen] of [
-    ['form-templates', 'FormTemplates'],
-    ['my-works', 'MyWorks'],
-    ['project-profile', 'ProjectProfile'],
-    ['discover', 'Discovery'],
-    ['settings', 'PersonalSettings'],
-    ['admin', 'Admin'],
-    ['affiliate-campaign', 'AffiliateCampaign'],
+  for (const [leaf, screen, view, section] of [
+    ['form-templates', 'FormTemplates', 'Application', 'Form Templates'],
+    ['my-works', 'MyWorks', 'My Works'],
+    ['project-profile', 'ProjectProfile', 'Project Profile'],
+    ['discover', 'Discovery', 'Discovery'],
+    ['settings', 'PersonalSettings', 'Settings'],
+    ['admin', 'Admin', 'Staff'],
+    ['affiliate-campaign', 'AffiliateCampaign', 'Affiliate'],
   ]) {
-    assert.equal(
-      read(`app/(workspace)/${leaf}.tsx`).trim(),
-      `export { default } from '@/screens/${screen}Screen';`
-    );
+    checkScreenRoute(`app/(workspace)/${leaf}.tsx`, screen, view, section);
   }
   assert.doesNotMatch(
     read('src/components/organisms/WorkspaceStudioBar.tsx'),
@@ -116,7 +126,11 @@ const child = spawn(
   {
     cwd: root,
     // Fixture mode is scoped to this child; the app reads it through config/env.ts.
-    env: { ...runtimePolicy.childEnvironment(runtime), EXPO_PUBLIC_DATA_SOURCE: 'mock' },
+    env: {
+      ...runtimePolicy.childEnvironment(runtime),
+      EXPO_NO_DOTENV: '1',
+      EXPO_PUBLIC_DATA_SOURCE: 'mock',
+    },
     windowsHide: true,
     detached: process.platform !== 'win32',
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -200,7 +214,7 @@ try {
     await visible('Community Health Access');
     assert.equal(new URL(page.url()).pathname, '/grants/2/drafting');
   });
-  for (const [index, leaf] of leaves.entries()) {
+  for (const [index, [leaf]] of leaves.entries()) {
     await check(`grant-2 navigation selects ${leaf} and preserves identity`, async () => {
       await page.getByRole('tab').nth(index).click();
       await page.waitForURL(url('2', leaf));
@@ -444,25 +458,41 @@ try {
     await page.waitForURL(url('2', 'dashboard'));
     await visible('Welcome back, Founder Lead.');
   });
-  await check('root opens onboarding, which hands off a queried grant', async () => {
-    await page.goto(url('2', 'drafting'));
-    await page.goto(origin);
-    await page.waitForURL(`${origin}/onboarding`);
-    await visible('Explore funding opportunities.');
-    await page.getByRole('button', { name: 'Next', exact: true }).click();
-    await visible('Give every requirement a place in your draft.');
-    await page.getByRole('button', { name: 'Next', exact: true }).click();
-    await visible('Check your sections before the final review.');
-    await page.getByRole('button', { name: 'Explore sample workspace', exact: true }).click();
-    await page.waitForURL(url('1', 'dashboard'));
-    await visible('Welcome back, Founder Lead.');
-    await expect(page.getByRole('button', { name: 'Go back', exact: true })).toBeDisabled();
-    await page.goBack();
-    await expect(page).toHaveURL(url('2', 'drafting'));
-    await page.goto(origin);
-    await expect(page).toHaveURL(url('1', 'dashboard'));
-    await expect(page.getByText('Explore funding opportunities.', { exact: true })).toBeHidden();
-  });
+  await check(
+    'root opens onboarding on every launch and hands off a queried grant in fixture mode',
+    async () => {
+      await page.goto(url('2', 'drafting'));
+      await page.goto(origin);
+      await page.waitForURL(`${origin}/onboarding`);
+      await visible('Explore funding opportunities.');
+      await page.getByRole('button', { name: 'Next', exact: true }).click();
+      await visible('Give every requirement a place in your draft.');
+      await page.getByRole('button', { name: 'Next', exact: true }).click();
+      await visible('Check your sections before the final review.');
+      await page.getByRole('button', { name: 'Finish tour', exact: true }).click();
+      await page.waitForURL(url('1', 'dashboard'));
+      await visible('Welcome back, Founder Lead.');
+      await expect(page.getByRole('button', { name: 'Go back', exact: true })).toBeDisabled();
+      await page.goBack();
+      await expect(page).toHaveURL(url('2', 'drafting'));
+      // Older releases saved a completion flag alongside the device workspace.
+      await page.goto(`${origin}/settings`);
+      await page.getByRole('button', { name: 'Save settings', exact: true }).click();
+      await visible('Preferences saved.');
+      await page.evaluate(() => {
+        const key = 'grantum.workspace.v1';
+        const stored = JSON.parse(globalThis.localStorage.getItem(key) ?? 'null');
+        if (!stored?.workspace) throw new Error('Missing persisted workspace fixture');
+        globalThis.localStorage.setItem(
+          key,
+          JSON.stringify({ ...stored, launchTourCompleted: true })
+        );
+      });
+      await page.goto(origin);
+      await expect(page).toHaveURL(`${origin}/onboarding`);
+      await visible('Explore funding opportunities.');
+    }
+  );
   await check('dashboard recovery entry selects an actual queried grant', async () => {
     await page.goto(`${origin}/dashboard`);
     await page.waitForURL(url('1', 'dashboard'));

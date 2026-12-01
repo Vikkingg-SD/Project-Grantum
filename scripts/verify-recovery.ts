@@ -130,7 +130,7 @@ test.describe('app recovery:', () => {
       windowsHide: true,
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: childEnvironment(runtime),
+      env: { ...childEnvironment(runtime), EXPO_NO_DOTENV: '1', EXPO_PUBLIC_DATA_SOURCE: 'mock' },
     });
     children.push(child);
     for (const stream of [child.stdout, child.stderr]) {

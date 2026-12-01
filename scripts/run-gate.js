@@ -1,7 +1,7 @@
 const { spawnSync } = require('node:child_process');
 const { loadPolicy, childEnvironment } = require('./runtime-policy.cjs');
 const runtime = loadPolicy();
-const env = childEnvironment(runtime);
+const env = { ...childEnvironment(runtime), EXPO_NO_DOTENV: '1', EXPO_PUBLIC_DATA_SOURCE: 'mock' };
 const allowed = ['--full', '--recover-timeouts'];
 if (process.argv.slice(2).some((arg) => !allowed.includes(arg)))
   throw new Error('Unknown gate argument');

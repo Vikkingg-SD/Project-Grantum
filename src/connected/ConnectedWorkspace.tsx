@@ -12,26 +12,22 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppButton } from '@/components/atoms/AppButton';
 import { AppText } from '@/components/atoms/AppText';
-import { StatusBadge } from '@/components/atoms/StatusBadge';
-import { HeroContinueCard } from '@/components/molecules/HeroContinueCard';
-import { PipelineFunnelBar } from '@/components/organisms/PipelineFunnelBar';
-import { useThemeStore } from '@/store/useThemeStore';
-import { hasAnyPipelineProgress } from '@/utils/dashboardStats';
-import {
-  connectedApi,
-  uuidPattern,
-  type Attempt,
-  type Dashboard,
-  type OnboardingInput,
-  type Session,
-} from './api';
+import { WorkspaceAccountMenu } from '@/components/organisms/AccountMenu';
+import { TopTabNavigation, NAVIGATION_ITEMS } from '@/components/organisms/TopTabNavigation';
+import { WorkspacePageNavigation } from '@/components/organisms/WorkspaceNavigation';
+import { AppHeader } from '@/components/templates/AppHeader';
+import { ScreenContainer } from '@/components/templates/ScreenContainer';
+import { useTheme } from '@/hooks/useTheme';
+import { connectedApi, uuidPattern, type OnboardingInput, type Session } from './api';
 import { grantumAuth } from './firebaseSession';
 import { CompleteOnboarding, OnboardingCredentials, OnboardingWelcome } from './OnboardingPane';
 import { actionStyles, ActionMessage, Card, QueryMessage, useAction } from './ui';
-import { DiscoveryPane, WorksPane } from './DiscoveryPane';
+import { DiscoveryPane } from './DiscoveryPane';
+import { AttemptPicker, WorksPane } from './WorksPane';
 import { ProjectPane } from './ProjectPane';
-import { AttemptPane, useAttemptAccess } from './AttemptPane';
+import { AttemptPane, attemptTabs, useAttemptAccess, type AttemptTab } from './AttemptPane';
 import { BountyPane, InboxPane, SettingsPane } from './ServicesPane';
+import { ConnectedDashboard } from './ConnectedDashboard';
 
 const views = [
   'Dashboard',
@@ -47,6 +43,27 @@ const views = [
   'Affiliate',
 ] as const;
 type ViewName = (typeof views)[number];
+const lifecycle = NAVIGATION_ITEMS.map((item) => ({ ...item, href: '/connected' as const }));
+const lifecycleSections = {
+  drafting: 'Drafting',
+  audit: 'Audit',
+  export: 'Export',
+  'progress-tracking': 'Progress Tracking',
+} as const;
+const lifecycleTabNames = {
+  Drafting: 'drafting',
+  Audit: 'audit',
+  Export: 'export',
+  'Progress Tracking': 'progress-tracking',
+} as const;
+const accountViews = {
+  '/settings': 'Settings',
+  '/project-profile': 'Project Profile',
+  '/admin': 'Staff',
+  '/plans': 'Plans',
+  '/affiliate-campaign': 'Affiliate',
+} as const;
+const workspaceViews = { '/my-works': 'My Works', '/project-profile': 'Project Profile' } as const;
 
 export function ConnectedWorkspace({
   entry = 'welcome',
@@ -63,12 +80,14 @@ export function ConnectedWorkspace({
   }>();
   const queryClient = useQueryClient();
   const router = useRouter();
-  const { view, attemptId, grantId } = useLocalSearchParams<{
+  const { view, attemptId, grantId, section, projectId } = useLocalSearchParams<{
     view?: string;
     attemptId?: string;
     grantId?: string;
+    section?: string;
+    projectId?: string;
   }>();
-  const workspaceParams = { view, attemptId, grantId };
+  const workspaceParams = { view, attemptId, grantId, section, projectId };
 
   useEffect(() => {
     let active = true;
@@ -160,14 +179,21 @@ export function ConnectedWorkspace({
     return <Redirect href={{ pathname: '/connected', params: workspaceParams }} />;
   }
 
+  if (!authError && firebaseUser && session.data?.member?.isOnboarded && !registering) {
+    return (
+      <SignedIn
+        key={firebaseUser.uid}
+        member={session.data.member}
+        firebaseUser={firebaseUser}
+        logout={logout}
+      />
+    );
+  }
+
   return (
     <SafeAreaView style={styles.viewport}>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
-        <AppText
-          variant="h1"
-          color="primary"
-          style={!session.data?.member?.isOnboarded && styles.onboardingBrand}
-        >
+        <AppText variant="h1" color="primary" style={styles.onboardingBrand}>
           Grantum
         </AppText>
         {authError ? (
@@ -206,20 +232,13 @@ export function ConnectedWorkspace({
             />
             <AppButton label="Sign out" onPress={() => void logout()} />
           </View>
-        ) : !session.data.member.isOnboarded ? (
+        ) : (
           <CompleteOnboarding
             key={firebaseUser.uid}
             member={session.data.member}
             api={connectedApi(firebaseUser)}
             draft={registration?.uid === firebaseUser.uid ? registration : undefined}
             saved={(member) => void saveSession(firebaseUser.uid, member)}
-            logout={logout}
-          />
-        ) : (
-          <SignedIn
-            key={firebaseUser.uid}
-            member={session.data.member}
-            firebaseUser={firebaseUser}
             logout={logout}
           />
         )}
@@ -237,15 +256,22 @@ function SignedIn({
   firebaseUser: User;
   logout: () => Promise<void>;
 }) {
-  const params = useLocalSearchParams<{ view?: string; attemptId?: string; grantId?: string }>();
+  const params = useLocalSearchParams<{
+    view?: string;
+    attemptId?: string;
+    grantId?: string;
+    section?: string;
+    projectId?: string;
+  }>();
   const router = useRouter();
   const queryClient = useQueryClient();
   const api = connectedApi(firebaseUser);
   const key = ['connected', member.id] as const;
   const action = useAction();
-  const theme = useThemeStore((state) => state.mode);
-  const toggleTheme = useThemeStore((state) => state.toggleTheme);
-  const view = views.find((item) => item === params.view) ?? 'Dashboard';
+  const theme = useTheme();
+  const requestedView = views.find((item) => item === params.view) ?? 'Dashboard';
+  const view = requestedView === 'My Works' && params.section ? 'Application' : requestedView;
+  const tab = attemptTabs.find((item) => item === params.section) ?? 'Drafting';
   const attemptId =
     typeof params.attemptId === 'string' && uuidPattern.test(params.attemptId)
       ? params.attemptId
@@ -256,190 +282,212 @@ function SignedIn({
     attemptId,
     view === 'Dashboard' || view === 'Discovery'
   );
-  const chosen = selectedAttempt.isSuccess ? selectedAttempt.data.record : undefined;
+  const selected = selectedAttempt.data?.record;
+  const chosen =
+    selected && (!params.grantId || selected.grantId === params.grantId) ? selected : undefined;
   const activeDraft =
     chosen && ['drafting', 'review', 'ready'].includes(chosen.status) ? chosen : undefined;
 
-  function open(next: ViewName, nextAttemptId = attemptId, grantId = params.grantId) {
-    if (next === view && nextAttemptId === attemptId) return;
+  function open(
+    next: ViewName,
+    nextAttemptId = attemptId,
+    grantId = params.grantId,
+    section?: AttemptTab,
+    projectId?: string
+  ) {
+    if (
+      next === view &&
+      nextAttemptId === attemptId &&
+      section === params.section &&
+      projectId === params.projectId &&
+      grantId === params.grantId
+    )
+      return;
     router.push({
       pathname: '/connected',
       params: {
         view: next,
         ...(nextAttemptId && { attemptId: nextAttemptId }),
         ...(typeof grantId === 'string' && { grantId }),
+        ...(section && { section }),
+        ...(projectId && { projectId }),
       },
     });
   }
   function openAttempt(id: string, grantId: string) {
-    open('Application', id, grantId);
+    open('Application', id, grantId, 'Drafting');
   }
+  function openProject(id?: string) {
+    open('Project Profile', attemptId, params.grantId, undefined, id);
+  }
+  function openSection(section: AttemptTab) {
+    if (view === 'Application' && attemptId) {
+      if (section !== tab) router.setParams({ section });
+    } else {
+      open('Application', attemptId, params.grantId, section);
+    }
+  }
+  const currentPage =
+    view === 'My Works'
+      ? '/my-works'
+      : view === 'Project Profile'
+        ? '/project-profile'
+        : view === 'Application' && tab === 'Form Templates'
+          ? '/form-templates'
+          : undefined;
+  const currentLifecycle =
+    view === 'Dashboard'
+      ? 'index'
+      : view === 'Discovery'
+        ? 'discovery'
+        : view === 'Application' && tab in lifecycleTabNames
+          ? lifecycleTabNames[tab as keyof typeof lifecycleTabNames]
+          : undefined;
 
-  const navigation: ViewName[] = [
-    'Dashboard',
-    'Discovery',
-    'My Works',
-    'Project Profile',
-    'Bounty Hunt',
-    'Inbox',
-    'Settings',
-    'Plans',
-    'Affiliate',
-  ];
-  if (member.staff) navigation.push('Staff');
   return (
-    <>
-      <View style={actionStyles.row}>
-        <AppButton label={theme === 'dark' ? 'Light theme' : 'Dark theme'} onPress={toggleTheme} />
-        <AppButton
-          label="Sign out"
-          onPress={() => void action.run(logout)}
-          isLoading={action.busy}
-        />
-      </View>
-      <ActionMessage action={action} />
-      <View style={actionStyles.row}>
-        {navigation.map((item) => (
-          <AppButton
-            key={item}
-            label={item}
-            size="sm"
-            variant="outline"
-            selected={view === item}
-            onPress={() => open(item)}
+    <SafeAreaView style={[styles.viewport, { backgroundColor: theme.background }]}>
+      <AppHeader
+        canGoBack={router.canGoBack()}
+        onBack={() => router.back()}
+        onHome={() => open('Dashboard')}
+        accountMenu={
+          <WorkspaceAccountMenu
+            name={member.displayName}
+            staff={member.staff}
+            onNavigate={(path) => open(accountViews[path])}
+            onSignOut={() => void action.run(logout)}
           />
-        ))}
-      </View>
-      {view === 'Dashboard' && (
-        <DashboardPane
-          api={api}
-          scope={key}
-          activeDraft={activeDraft}
-          openDiscovery={() => open('Discovery')}
-          openWorks={() => open('My Works')}
-          openAttempt={openAttempt}
+        }
+      />
+      <WorkspacePageNavigation
+        current={currentPage}
+        onSelect={(path) => {
+          if (path === '/form-templates') openSection('Form Templates');
+          else open(workspaceViews[path]);
+        }}
+      >
+        <AppButton
+          label="Bounty Hunt"
+          size="sm"
+          variant="ghost"
+          selected={view === 'Bounty Hunt'}
+          onPress={() => open('Bounty Hunt')}
         />
-      )}
-      {view === 'Discovery' && (
-        <DiscoveryPane
-          api={api}
-          scope={key}
-          activeDraft={activeDraft}
-          chosenProjectId={chosen?.projectId}
-          openAttempt={openAttempt}
-          openProjects={() => open('Project Profile')}
-        />
-      )}
-      {view === 'My Works' && (
-        <WorksPane
-          api={api}
-          scope={key}
-          openAttempt={openAttempt}
-          openDiscovery={() => open('Discovery')}
-        />
-      )}
-      {view === 'Project Profile' && <ProjectPane api={api} scope={key} />}
-      {view === 'Bounty Hunt' && <BountyPane api={api} scope={key} />}
-      {view === 'Staff' &&
-        (member.staff ? (
-          <BountyPane api={api} scope={key} staff />
-        ) : (
-          <AppText>Staff access is required.</AppText>
-        ))}
-      {view === 'Inbox' && <InboxPane api={api} scope={key} />}
-      {view === 'Settings' && (
-        <SettingsPane
-          api={api}
-          member={member}
-          refresh={() =>
-            queryClient.invalidateQueries({ queryKey: ['connected', 'session', firebaseUser.uid] })
-          }
-        />
-      )}
-      {view === 'Application' &&
-        (typeof params.attemptId === 'string' && uuidPattern.test(params.attemptId) ? (
-          <AttemptPane
-            key={params.attemptId}
+      </WorkspacePageNavigation>
+      <TopTabNavigation
+        items={lifecycle}
+        selectedName={currentLifecycle}
+        onSelect={({ name }) => {
+          if (name === 'index') open('Dashboard');
+          else if (name === 'discovery') open('Discovery');
+          else openSection(lifecycleSections[name]);
+        }}
+      />
+      <ScreenContainer insetEdges={[]}>
+        <ActionMessage action={action} />
+        {view === 'Dashboard' && (
+          <ConnectedDashboard
             api={api}
             scope={key}
-            attemptId={params.attemptId}
-            grantId={params.grantId}
-            staff={member.staff}
+            member={member}
+            activeDraft={activeDraft}
+            chosen={chosen}
+            openDiscovery={() => open('Discovery')}
+            openWorks={() => open('My Works')}
+            openProjects={() => openProject()}
+            selectAttempt={(attempt) => open('Dashboard', attempt.id, attempt.grantId)}
+            openAttempt={(id, grantId) => open('Application', id, grantId, 'Drafting')}
           />
-        ) : (
-          <AppText accessibilityRole="alert">
-            Application unavailable. Open an attempt from My Works.
-          </AppText>
-        ))}
-      {view === 'Plans' && (
-        <Card>
-          <AppText variant="h2">Plans</AppText>
-          <AppText>
-            Connected checkout is unavailable until Grantum has a billing provider and published
-            prices.
-          </AppText>
-        </Card>
-      )}
-      {view === 'Affiliate' && (
-        <Card>
-          <AppText variant="h2">Affiliate</AppText>
-          <AppText>Referral credits and payouts require a connected payout provider.</AppText>
-        </Card>
-      )}
-    </>
-  );
-}
-
-function DashboardPane({
-  api,
-  scope,
-  activeDraft,
-  openDiscovery,
-  openWorks,
-  openAttempt,
-}: {
-  api: ReturnType<typeof connectedApi>;
-  scope: readonly string[];
-  activeDraft?: Attempt;
-  openDiscovery: () => void;
-  openWorks: () => void;
-  openAttempt: (id: string, grantId: string) => void;
-}) {
-  const query = useQuery({
-    queryKey: [...scope, 'dashboard'],
-    queryFn: () => api.get<Dashboard>('/dashboard/summary'),
-  });
-  const next = activeDraft;
-  const greetingName = query.data?.greetingName?.trim() || 'Grantum member';
-  return (
-    <Card>
-      <AppText variant="h2">{query.data ? `Welcome back, ${greetingName}.` : 'Dashboard'}</AppText>
-      <QueryMessage
-        pending={query.isPending}
-        error={query.error}
-        retry={() => void query.refetch()}
-      />
-      {next ? (
-        <HeroContinueCard
-          projectTitle={next.grantTitle || next.title}
-          completionPct={next.completionPct}
-          onResume={() => openAttempt(next.id, next.grantId)}
-        />
-      ) : null}
-      {query.data && hasAnyPipelineProgress(query.data.pipeline) ? (
-        <PipelineFunnelBar stages={query.data.pipeline} />
-      ) : null}
-      <View style={actionStyles.row}>
-        <AppButton
-          size="sm"
-          variant="outline"
-          label="Switch project / application"
-          onPress={openWorks}
-        />
-        {next?.status === 'drafting' ? <StatusBadge label="In Drafting" variant="brand" /> : null}
-      </View>
-      <AppButton label="Browse opportunities" variant="primary" onPress={openDiscovery} />
-    </Card>
+        )}
+        {view === 'Discovery' && (
+          <DiscoveryPane
+            api={api}
+            scope={key}
+            activeDraft={activeDraft}
+            chosenProjectId={chosen?.projectId}
+            openAttempt={openAttempt}
+            openProjects={openProject}
+            openWorks={() => open('My Works')}
+            openBounty={() => open('Bounty Hunt')}
+          />
+        )}
+        {view === 'My Works' && (
+          <WorksPane
+            api={api}
+            scope={key}
+            openAttempt={openAttempt}
+            openDiscovery={() => open('Discovery')}
+            openProjects={openProject}
+            openProgress={(id, grantId) => open('Application', id, grantId, 'Progress Tracking')}
+          />
+        )}
+        {view === 'Project Profile' && (
+          <ProjectPane
+            key={params.projectId ?? 'projects'}
+            api={api}
+            scope={key}
+            preferredProjectId={params.projectId || chosen?.projectId}
+          />
+        )}
+        {view === 'Bounty Hunt' && <BountyPane api={api} scope={key} />}
+        {view === 'Staff' &&
+          (member.staff ? (
+            <BountyPane api={api} scope={key} staff />
+          ) : (
+            <AppText>Staff access is required.</AppText>
+          ))}
+        {view === 'Inbox' && <InboxPane api={api} scope={key} />}
+        {view === 'Settings' && (
+          <SettingsPane
+            api={api}
+            member={member}
+            refresh={() =>
+              queryClient.invalidateQueries({
+                queryKey: ['connected', 'session', firebaseUser.uid],
+              })
+            }
+          />
+        )}
+        {view === 'Application' &&
+          (typeof params.attemptId === 'string' && uuidPattern.test(params.attemptId) ? (
+            <AttemptPane
+              key={params.attemptId}
+              api={api}
+              scope={key}
+              attemptId={params.attemptId}
+              grantId={params.grantId}
+              staff={member.staff}
+              tab={tab}
+              setTab={openSection}
+            />
+          ) : (
+            <AttemptPicker
+              api={api}
+              scope={key}
+              tab={tab}
+              grantId={params.grantId}
+              invalidAttempt={Boolean(params.attemptId)}
+              openAttempt={(id, grantId) => open('Application', id, grantId, tab)}
+              openDiscovery={() => open('Discovery', '', '')}
+            />
+          ))}
+        {view === 'Plans' && (
+          <Card>
+            <AppText variant="h2">Plans</AppText>
+            <AppText>
+              Connected checkout is unavailable until Grantum has a billing provider and published
+              prices.
+            </AppText>
+          </Card>
+        )}
+        {view === 'Affiliate' && (
+          <Card>
+            <AppText variant="h2">Affiliate</AppText>
+            <AppText>Referral credits and payouts require a connected payout provider.</AppText>
+          </Card>
+        )}
+      </ScreenContainer>
+    </SafeAreaView>
   );
 }
 

@@ -16,6 +16,8 @@ export interface GrantDiscoveryGridProps {
   activeFilters?: GrantFilters;
   savedGrantIds?: readonly string[];
   onToggleSave?: (grant: Grant) => void;
+  tabletColumns?: boolean;
+  hideUnknownFacets?: boolean;
 }
 
 export const GrantDiscoveryGrid = memo(function GrantDiscoveryGrid({
@@ -27,8 +29,11 @@ export const GrantDiscoveryGrid = memo(function GrantDiscoveryGrid({
   activeFilters,
   savedGrantIds,
   onToggleSave,
+  tabletColumns = false,
+  hideUnknownFacets,
 }: GrantDiscoveryGridProps) {
-  const { desktop } = useLayoutMetrics();
+  const { desktop, mobile } = useLayoutMetrics();
+  const columns = desktop || (tabletColumns && !mobile);
   const savedSet = useMemo(() => new Set(savedGrantIds ?? []), [savedGrantIds]);
   if (!grants.length) {
     return (
@@ -44,9 +49,9 @@ export const GrantDiscoveryGrid = memo(function GrantDiscoveryGrid({
   }
 
   return (
-    <View style={[styles.container, desktop && styles.columns]}>
+    <View style={[styles.container, columns && styles.columns]}>
       {grants.map((grant) => (
-        <View key={grant.id} style={desktop ? styles.column : styles.fullWidth}>
+        <View key={grant.id} style={columns ? styles.column : styles.fullWidth}>
           <GrantCard
             grant={grant}
             matchScore={matchScores ? matchScores[grant.id] : undefined}
@@ -54,6 +59,7 @@ export const GrantDiscoveryGrid = memo(function GrantDiscoveryGrid({
             onCompare={onCompare}
             onApply={onApply}
             activeFilters={activeFilters}
+            hideUnknownFacets={hideUnknownFacets}
             saved={savedSet.has(grant.id)}
             onToggleSave={onToggleSave}
           />

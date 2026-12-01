@@ -12,20 +12,16 @@ import { RADIUS, SPACING } from '@/config/theme';
 import { normalizePathname, workspaceDestination } from '@/utils/navigationHistory';
 import { workspaceReturnHref } from '@/utils/workspaceReturn';
 
+type AccountDestination =
+  '/settings' | '/project-profile' | '/admin' | '/plans' | '/affiliate-campaign';
+
 export function AccountMenu() {
-  const [open, setOpen] = useState(false);
   const nickname = useWorkspaceStore((state) => state.nickname);
-  const theme = useTheme();
   const router = useRouter();
   const pathname = normalizePathname(usePathname());
   const href = useUnstableGlobalHref();
   const { returnTo } = useGlobalSearchParams<{ returnTo?: string | string[] }>();
-  const { width } = useWindowDimensions();
-  const insets = useSafeAreaInsets();
-  const navigate = (
-    path: '/settings' | '/project-profile' | '/admin' | '/plans' | '/affiliate-campaign'
-  ) => {
-    setOpen(false);
+  const navigate = (path: AccountDestination) => {
     if (pathname === path) return;
     if (path === '/plans' || path === '/affiliate-campaign') {
       const originTarget =
@@ -36,6 +32,34 @@ export function AccountMenu() {
       return;
     }
     router.push(path);
+  };
+  return (
+    <WorkspaceAccountMenu
+      name={nickname}
+      staff={ENV.DATA_SOURCE === 'mock'}
+      onNavigate={navigate}
+    />
+  );
+}
+
+export function WorkspaceAccountMenu({
+  name,
+  staff,
+  onNavigate,
+  onSignOut,
+}: {
+  name: string;
+  staff: boolean;
+  onNavigate: (path: AccountDestination) => void;
+  onSignOut?: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const { width } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const theme = useTheme();
+  const navigate = (path: AccountDestination) => {
+    setOpen(false);
+    onNavigate(path);
   };
   return (
     <>
@@ -50,7 +74,7 @@ export function AccountMenu() {
         ]}
       >
         <AppText variant="label">
-          {nickname
+          {name
             .trim()
             .split(/\s+/)
             .map((part) => part[0])
@@ -93,7 +117,7 @@ export function AccountMenu() {
           <View
             style={[styles.menu, { backgroundColor: theme.surface, borderColor: theme.border }]}
           >
-            <AppText variant="label">{nickname}</AppText>
+            <AppText variant="label">{name}</AppText>
             <AppButton
               label="Personal settings"
               variant="ghost"
@@ -114,11 +138,21 @@ export function AccountMenu() {
               variant="ghost"
               onPress={() => navigate('/project-profile')}
             />
-            {ENV.DATA_SOURCE === 'mock' && (
+            {staff && (
               <AppButton
                 label="Staff administration"
                 variant="ghost"
                 onPress={() => navigate('/admin')}
+              />
+            )}
+            {onSignOut && (
+              <AppButton
+                label="Sign out"
+                variant="ghost"
+                onPress={() => {
+                  setOpen(false);
+                  onSignOut();
+                }}
               />
             )}
             <AppButton label="Close menu" variant="ghost" onPress={() => setOpen(false)} />
