@@ -44,11 +44,14 @@ console.info(
   'PASS Given a reporting date When classified against a fixed clock Then urgency never implies unrecorded completion'
 );
 const initial = getMockDraft('1');
-const missing = applySectionMutation(initial, {
+assert.equal(initial.completionPct, 0);
+const completed = applySectionMutation(initial, { action: 'restore' });
+assert.equal(completed.completionPct, 100);
+const missing = applySectionMutation(completed, {
   action: 'remove',
-  sectionName: initial.requiredSections[0],
+  sectionName: completed.requiredSections[0],
 });
-assert.ok(missing.completionPct < initial.completionPct);
+assert.ok(missing.completionPct < completed.completionPct);
 assert.equal(missing.completionPct, missing.confidenceScore);
 assert.equal(applySectionMutation(missing, { action: 'restore' }).completionPct, 100);
 assert.equal(progressLabel(0), 'Ready to begin');

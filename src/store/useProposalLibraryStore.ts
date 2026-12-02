@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { ENV } from '@/config/env';
 import { createDevicePersistence, type PersistenceStatus } from './devicePersistence';
 import { getDeviceStorage } from './deviceStorage';
 import {
@@ -32,7 +33,7 @@ interface ProposalLibraryState {
 }
 
 export const useProposalLibraryStore = create<ProposalLibraryState>((set, get) => ({
-  entries: persistence.initial ?? DEFAULT_REUSABLE_SECTIONS,
+  entries: persistence.initial ?? (ENV.DATA_SOURCE === 'mock' ? DEFAULT_REUSABLE_SECTIONS : []),
   hasSaved: Boolean(persistence.initial),
   hydrated: persistence.hydrated,
   status: persistence.status,

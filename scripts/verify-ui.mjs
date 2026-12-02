@@ -233,9 +233,17 @@ try {
             }
             if (route === 'drafting') {
               const button = await page
-                .getByRole('button', { name: 'Required sections (6/6)', exact: true })
+                .getByRole('button', { name: 'Required sections (0/6)', exact: true })
                 .boundingBox();
               assert.equal(Math.round(button.width), Math.min(width, 1280) - 32);
+            }
+            if (route === 'export-humanizer') {
+              await expect(
+                page.getByRole('textbox', { name: 'Application narrative', exact: true })
+              ).toHaveValue('');
+              await expect(
+                page.getByRole('button', { name: 'Download .txt', exact: true })
+              ).toBeDisabled();
             }
           }
         );
@@ -378,7 +386,7 @@ try {
     async () => {
       await page.getByRole('button', { name: 'Help me apply', exact: true }).first().click();
       await expect(page.getByTestId('drafting-llm-disclosure')).toBeVisible();
-      await page.getByRole('button', { name: 'Required sections (6/6)', exact: true }).click();
+      await page.getByRole('button', { name: 'Required sections (0/6)', exact: true }).click();
       await expect(page.getByRole('button', { name: 'Mark missing', exact: true })).toHaveCount(0);
       await page.getByRole('button', { name: 'Next sections', exact: true }).click();
       await page.getByRole('button', { name: 'Moat requirements', exact: true }).click();
@@ -386,6 +394,24 @@ try {
         'technological or any other edge'
       );
       await page.getByRole('button', { name: 'Done', exact: true }).click();
+      // Author real >=160-char prose into all 6 active sections so completion rises only from user work.
+      const prevBtn = page.getByRole('button', { name: 'Previous sections', exact: true });
+      const nextBtn = page.getByRole('button', { name: 'Next sections', exact: true });
+      if (await prevBtn.isEnabled()) await prevBtn.click();
+      const longProse =
+        'Municipal water utilities lose over a quarter of treated supply through undetected trunk leaks; edge hydrophone telemetry correlates acoustic waves within minutes across priority zones.';
+      for (const secTitle of ['Mission', 'Pain', 'Solution', 'Market', 'Competitors', 'Moat']) {
+        const link = page.getByRole('button', { name: `${secTitle} requirements`, exact: true });
+        if (!(await link.isVisible().catch(() => false)) && (await nextBtn.isEnabled())) {
+          await nextBtn.click();
+        }
+        await link.click();
+        await page
+          .getByRole('textbox', { name: 'Section draft content', exact: true })
+          .fill(`${secTitle}: ${longProse}`);
+        await page.getByRole('button', { name: 'Save section draft', exact: true }).click();
+        await page.getByRole('button', { name: 'Done', exact: true }).click();
+      }
       await page.getByRole('button', { name: 'Required sections (6/6)', exact: true }).click();
       await page
         .getByRole('textbox', { name: 'Chat with agent', exact: true })
@@ -475,8 +501,8 @@ try {
       ).toHaveCount(0);
       await expect(
         page.getByRole('textbox', { name: 'Application narrative', exact: true })
-      ).toHaveValue('');
-      await expect(page.getByRole('button', { name: 'Download .txt', exact: true })).toBeDisabled();
+      ).toHaveValue(/Municipal water utilities/);
+      await expect(page.getByRole('button', { name: 'Download .txt', exact: true })).toBeEnabled();
       await page.getByRole('radio', { name: /PDF/ }).click();
       await expect(page.getByRole('button', { name: 'Export bundle', exact: true })).toBeDisabled();
       await page.getByRole('tab', { name: 'Progress-Tracking', exact: true }).click();

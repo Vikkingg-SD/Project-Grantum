@@ -16,9 +16,8 @@ export interface ProductRoadmapStage {
 
 export const ROADMAP_PULSE_DURATION_MS = MOTION.roadmapPulseMs;
 
-export const GRANTUM_FEEDBACK_EMAIL = 'suggestions_grantum@gmail.com';
-export const GRANTUM_FEEDBACK_MAILTO =
-  'mailto:suggestions_grantum@gmail.com?subject=Grantum%20feedback';
+export const GRANTUM_FEEDBACK_EMAIL = 'grantumoff@gmail.com';
+export const GRANTUM_FEEDBACK_MAILTO = 'mailto:grantumoff@gmail.com?subject=Grantum%20feedback';
 
 export const PRODUCT_ROADMAP_STAGES: readonly ProductRoadmapStage[] = [
   {

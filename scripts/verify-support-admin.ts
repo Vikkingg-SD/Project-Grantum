@@ -8,6 +8,8 @@ import {
 } from '../src/utils/supportPrompt';
 import {
   CURRENT_ROADMAP_STAGE_ID,
+  GRANTUM_FEEDBACK_EMAIL,
+  GRANTUM_FEEDBACK_MAILTO,
   PRODUCT_ROADMAP_STAGES,
   ROADMAP_PULSE_DURATION_MS,
   getCoveredProgressRatio,
@@ -77,6 +79,12 @@ function main() {
     'Given dismissed support prompt When restored Then supportPromptDismissedAt clears and session resets',
     useWorkspaceStore.getState().supportPromptDismissedAt === null &&
       useWorkspaceStore.getState().supportPromptSeenInSession === false
+  );
+
+  check(
+    'Given public support and feedback links When inspected Then grantumoff@gmail.com is used without typos',
+    GRANTUM_FEEDBACK_EMAIL === 'grantumoff@gmail.com' &&
+      GRANTUM_FEEDBACK_MAILTO.startsWith('mailto:grantumoff@gmail.com')
   );
 
   const betaStage = PRODUCT_ROADMAP_STAGES.find((stage) => stage.id === CURRENT_ROADMAP_STAGE_ID);

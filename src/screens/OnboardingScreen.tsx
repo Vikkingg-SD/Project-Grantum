@@ -72,12 +72,12 @@ export default function OnboardingScreen() {
   }, [index, reduceMotion, slideOpacity]);
 
   const finish = () => {
-    if (!preview) {
-      router.replace('/connected');
-      return;
-    }
     if (replayReturnPath && replayReturnPath !== '/dashboard') {
       router.replace(replayReturnPath);
+      return;
+    }
+    if (!preview) {
+      router.replace('/connected');
       return;
     }
     const grant = grants.data?.[0];
