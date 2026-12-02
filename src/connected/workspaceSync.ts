@@ -28,11 +28,13 @@ import type {
   WorkplanTaskOverride,
   WorkSlotProgressRecord,
 } from '@/utils/progressTracking';
-import type {
-  BountyFormInput,
-  SourceLinkVerificationResult,
-  SourceModerationStatus,
-  SourceSuggestion,
+import {
+  classifySourceUrlPriority,
+  formatBountyLocation,
+  type BountyFormInput,
+  type SourceLinkVerificationResult,
+  type SourceModerationStatus,
+  type SourceSuggestion,
 } from '@/utils/sourceSuggestions';
 import { applicationWorkKey, workSlotKey, type Workspace } from '@/utils/workspace';
 import type {
@@ -442,7 +444,7 @@ export async function hydrateConnectedWorkspace(
       session.staff
         ? api.get<Bounty[]>('/staff/bounties').catch(() => [] as Bounty[])
         : Promise.resolve([] as Bounty[]),
-      api.get<Notice[]>('/notices').catch(() => [] as Notice[]),
+      api.get<Notice[]>('/notifications').catch(() => [] as Notice[]),
     ]);
 
   const projectRevisionsMap = new Map<string, ProjectRevision[]>();
@@ -736,6 +738,13 @@ function mergeProjectIntoWorkspace(
   });
 }
 
+async function fetchProjectById(api: ConnectedClient, projectId: string): Promise<Project> {
+  const list = await api.get<Project[]>('/projects');
+  const match = list.find((item) => item.id === projectId);
+  if (!match) throw new Error('Project not found.');
+  return match;
+}
+
 export async function saveConnectedProject(
   api: ConnectedClient,
   session: Session,
@@ -767,7 +776,7 @@ export async function saveConnectedProject(
   } else {
     let version = getProjectVersion(input.projectId);
     if (!version) {
-      const current = await api.get<Project>(`/projects/${encodeURIComponent(input.projectId)}`);
+      const current = await fetchProjectById(api, input.projectId);
       version = current.version;
     }
     saved = await api.patch<Project>(`/projects/${encodeURIComponent(input.projectId)}`, {
@@ -797,7 +806,7 @@ export async function auditConnectedProject(
 ): Promise<Project> {
   let version = getProjectVersion(projectId);
   if (!version) {
-    const current = await api.get<Project>(`/projects/${encodeURIComponent(projectId)}`);
+    const current = await fetchProjectById(api, projectId);
     version = current.version;
   }
   const updated = await api.auditProject(projectId, mapProfileAuditToPayload(audit, version));
@@ -819,7 +828,7 @@ export async function toggleConnectedArchiveProject(
   projectId: string,
   archived: boolean
 ): Promise<Project> {
-  const current = await api.get<Project>(`/projects/${encodeURIComponent(projectId)}`);
+  const current = await fetchProjectById(api, projectId);
   const updated = await api.patch<Project>(`/projects/${encodeURIComponent(projectId)}`, {
     name: current.name,
     description: current.description,
@@ -1190,10 +1199,10 @@ export async function restoreConnectedAttemptVersion(
 ): Promise<Attempt> {
   const current = await api.attempt(attemptId);
   const version = getAttemptVersion(attemptId) ?? current.version;
-  const restored = await api.post<Attempt>(`/attempts/${encodeURIComponent(attemptId)}/restore`, {
-    version,
-    revision: revisionNumber,
-  });
+  const restored = await api.post<Attempt>(
+    `/attempts/${encodeURIComponent(attemptId)}/revisions/${revisionNumber}/restore`,
+    { version }
+  );
   setAttemptVersion(restored.id, restored.version);
 
   const [revs, audits] = await Promise.all([
@@ -1284,15 +1293,21 @@ export async function saveConnectedBounty(
   mode: 'draft' | 'submit',
   existingId?: string
 ): Promise<{ entry: SourceSuggestion }> {
+  const formattedLocation =
+    input.regionChoice !== undefined
+      ? formatBountyLocation(input.regionChoice, input.cityStateChoice, input.locationReasoning)
+      : input.region.trim();
+  const cleanUrl = input.url.trim();
+  const { priorityTag } = classifySourceUrlPriority(cleanUrl);
   const payloadBase = {
     title: input.title.trim(),
-    url: input.url.trim(),
-    region: input.region.trim(),
+    url: cleanUrl,
+    region: formattedLocation,
     prizePool: input.prizePool.trim(),
     mission: input.mission.trim(),
     note: input.note.trim(),
     linkConfirmed: Boolean(input.linkConfirmed),
-    mode,
+    priorityTag,
   };
   let saved: Bounty;
   if (existingId) {
@@ -1304,11 +1319,13 @@ export async function saveConnectedBounty(
     saved = await api.patch<Bounty>(`/bounties/${encodeURIComponent(existingId)}`, {
       ...payloadBase,
       version,
+      submit: mode === 'submit',
     });
   } else {
     saved = await api.post<Bounty>('/bounties', {
       ...payloadBase,
       requestKey: createRequestUuid(),
+      mode,
     });
   }
   setBountyVersion(saved.id, saved.version);

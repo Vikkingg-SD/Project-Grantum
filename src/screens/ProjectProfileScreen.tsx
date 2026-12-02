@@ -37,6 +37,7 @@ import {
   KNOWN_PROJECT_REGIONS,
   PROFILE_FIELD_DEFINITIONS,
   addVaultDoc,
+  auditProjectProfile,
   canRolePerform,
   computeProfileReadiness,
   hasProfileChanges,
@@ -342,19 +343,31 @@ function ProjectProfileEditor({
   const handleRunAudit = async () => {
     if (!canReview || savingRemote) return;
     try {
-      const record = runProfileAudit({
-        projectId: editingProjectId,
-        name: name || 'Untitled project',
-        kind,
-        fields,
-      });
+      let record;
       if (isApiMode && api && session && currentProject) {
+        const draftAudit = auditProjectProfile({
+          projectId: currentProject.id,
+          revisionId: currentProject.currentRevisionId,
+          name: name || 'Untitled project',
+          kind,
+          fields,
+          actor: nickname || session.displayName || 'Founder Lead',
+          auditedAt: new Date().toISOString(),
+        });
         setSavingRemote(true);
         try {
-          await auditConnectedProject(api, session, queryClient, currentProject.id, record);
+          await auditConnectedProject(api, session, queryClient, currentProject.id, draftAudit);
+          record = draftAudit;
         } finally {
           setSavingRemote(false);
         }
+      } else {
+        record = runProfileAudit({
+          projectId: editingProjectId,
+          name: name || 'Untitled project',
+          kind,
+          fields,
+        });
       }
       if (activeSlotForProject) {
         recordActivity(applicationWorkKey(workspace, activeSlotForProject), {

@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { getDataSource } from '@/api/dataSource';
+import { ENV } from '@/config/env';
 import { createDevicePersistence, type PersistenceStatus } from './devicePersistence';
 import { getDeviceStorage } from './deviceStorage';
 import { generateId } from '@/utils/uuid';
@@ -320,6 +321,10 @@ export const useSourceSuggestionStore = create<State>((set, get) => ({
 }));
 
 export async function hydrateSourceSuggestions() {
+  if (ENV.DATA_SOURCE === 'api') {
+    useSourceSuggestionStore.setState({ hydrated: true, status: 'device-saved' });
+    return;
+  }
   await persistence.hydrate((entries) => {
     const normalized = entries.map((entry) =>
       entry.moderationStatus === 'submitting'

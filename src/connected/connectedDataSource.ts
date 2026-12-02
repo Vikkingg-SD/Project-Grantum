@@ -1,6 +1,7 @@
 import { ApiError } from '@/api/client';
 import { DEFAULT_REQUIRED_SECTIONS } from '@/config/constants';
 import { ENV } from '@/config/env';
+import { useDraftStore } from '@/store/useDraftStore';
 import { useWorkbenchStore } from '@/store/useWorkbenchStore';
 import { useWorkspaceStore } from '@/store/useWorkspaceStore';
 import type {
@@ -287,7 +288,7 @@ export const connectedDataSource: DataSource = {
   },
 
   async runAudit(grantId: string): Promise<AuditScan> {
-    const { attemptId } = resolveActiveAttemptForGrant(grantId);
+    const { attemptId, slotKey } = resolveActiveAttemptForGrant(grantId);
     if (!attemptId) {
       throw new ApiError(
         'Start or select an application before running an audit.',
@@ -296,7 +297,24 @@ export const connectedDataSource: DataSource = {
       );
     }
     const api = currentClient();
-    const attempt = await api.attempt(attemptId);
+    let attempt = await api.attempt(attemptId);
+    const draftBody = useDraftStore.getState().drafts[slotKey]?.exportDocument ?? '';
+    if (
+      draftBody.trim() &&
+      attempt.exportNarrative !== draftBody &&
+      (attempt.status === 'drafting' || attempt.status === 'review')
+    ) {
+      attempt = await api.patch<Attempt>('/attempts/' + encodeURIComponent(attemptId), {
+        version: attempt.version,
+        title: attempt.title,
+        sections: attempt.sections,
+        budget: attempt.budget,
+        outputs: attempt.outputs,
+        exportNarrative: draftBody,
+        commitSummary: 'Save export narrative before audit',
+      });
+      setAttemptVersion(attempt.id, attempt.version);
+    }
     const created = await api.post<Audit>(
       '/attempts/' + encodeURIComponent(attemptId) + '/audits',
       {
@@ -337,7 +355,11 @@ export const connectedDataSource: DataSource = {
     }
     const api = currentClient();
     let attempt = await api.attempt(attemptId);
-    if (input.documentBody.trim() && attempt.exportNarrative !== input.documentBody) {
+    if (
+      (attempt.status === 'drafting' || attempt.status === 'review') &&
+      input.documentBody.trim() &&
+      attempt.exportNarrative !== input.documentBody
+    ) {
       attempt = await api.patch<Attempt>('/attempts/' + encodeURIComponent(attemptId), {
         version: attempt.version,
         title: attempt.title,
@@ -406,7 +428,7 @@ export const connectedDataSource: DataSource = {
   },
 
   async getDashboardSummary() {
-    const raw = await currentClient().get<Dashboard>('/dashboard');
+    const raw = await currentClient().get<Dashboard>('/dashboard/summary');
     return {
       greetingName: raw.greetingName,
       pipeline: raw.pipeline,

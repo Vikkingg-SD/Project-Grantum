@@ -110,14 +110,14 @@ class ProfileAuditFieldResult(Payload):
 class ProjectAuditPayload(Payload):
     version: Version
     score: int = Field(ge=0, le=100)
-    contentSignature: Annotated[str, Field(min_length=1, max_length=256)]
+    contentSignature: Annotated[str, Field(min_length=1, max_length=32768)]
     auditedAt: Annotated[str, Field(min_length=1, max_length=64)]
     fields: list[ProfileAuditFieldResult] = Field(default_factory=list, max_length=16)
     recommendations: list[Annotated[str, Field(max_length=400)]] = Field(
         default_factory=list, max_length=24
     )
     fieldFingerprints: dict[
-        Annotated[str, Field(max_length=40)], Annotated[str, Field(max_length=256)]
+        Annotated[str, Field(max_length=40)], Annotated[str, Field(max_length=4096)]
     ] = Field(default_factory=dict)
 
 
@@ -189,7 +189,7 @@ class WorkbenchMeta(Payload):
     exportedFormats: list[Annotated[str, Field(max_length=24)]] | None = Field(
         default=None, max_length=12
     )
-    auditedSignature: str | None = Field(default=None, max_length=512)
+    auditedSignature: str | None = Field(default=None, max_length=650_000)
     submittedDestination: str | None = Field(default=None, max_length=2048)
     awardMeta: dict[str, object] | None = None
 

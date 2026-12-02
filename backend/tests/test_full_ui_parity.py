@@ -73,7 +73,7 @@ def test_given_full_8_field_dossier_when_saved_audited_and_restored_then_fields_
         {
             "version": proj["version"],
             "score": 100,
-            "contentSignature": "sig-aqua-v1",
+            "contentSignature": "sig-aqua-v1-" + ("x" * 1600),
             "auditedAt": "2026-12-02T14:00:00Z",
             "fields": [
                 {
@@ -85,7 +85,7 @@ def test_given_full_8_field_dossier_when_saved_audited_and_restored_then_fields_
                 }
             ],
             "recommendations": [],
-            "fieldFingerprints": {"mission": "fp-1"},
+            "fieldFingerprints": {"mission": "fp-" + ("m" * 400)},
         },
     )
     assert audited.status_code == 200
@@ -236,6 +236,7 @@ def test_given_staff_catalog_crud_and_bounty_drafts_then_permissions_and_facets_
     first, reviewer = identities
     onboarding(app, first)
     onboarding(app, reviewer)
+    staff_grant_id = f"staff-call-{uuid4().hex[:8]}"
 
     forbidden = api(
         app,
@@ -243,7 +244,7 @@ def test_given_staff_catalog_crud_and_bounty_drafts_then_permissions_and_facets_
         "/staff/grants",
         reviewer,
         {
-            "id": "staff-call-1",
+            "id": staff_grant_id,
             "title": "Clean Infrastructure Call",
             "funder": "Nordic Climate Fund",
             "deadline": "45 days",
@@ -267,7 +268,7 @@ def test_given_staff_catalog_crud_and_bounty_drafts_then_permissions_and_facets_
         "/staff/grants",
         reviewer,
         {
-            "id": "staff-call-1",
+            "id": staff_grant_id,
             "title": "Clean Infrastructure Call",
             "funder": "Nordic Climate Fund",
             "deadline": "45 days",
@@ -288,7 +289,59 @@ def test_given_staff_catalog_crud_and_bounty_drafts_then_permissions_and_facets_
         app, "GET", "/grants?stage=Scaling&participation=Consortium&teamSize=4-10", first
     )
     assert filtered.status_code == 200
-    assert any(item["id"] == "staff-call-1" for item in filtered.json)
+    assert any(item["id"] == staff_grant_id for item in filtered.json)
+
+    deleted = api(app, "DELETE", f"/staff/grants/{staff_grant_id}", reviewer)
+    assert deleted.status_code == 204
+
+
+def test_given_audited_attempt_when_marked_ready_then_export_succeeds(app, identities):
+    first, _ = identities
+    onboarding(app, first)
+    workspace = project(app, first)
+    standalone = api(
+        app,
+        "POST",
+        "/attempts",
+        first,
+        {
+            "projectId": workspace["id"],
+            "grantId": None,
+            "requestKey": str(uuid4()),
+            "title": "Ready Export Check",
+        },
+    ).json
+    path = f"/attempts/{standalone['id']}"
+    patched = api(
+        app,
+        "PATCH",
+        path,
+        first,
+        {
+            "version": standalone["version"],
+            "title": standalone["title"],
+            "sections": [
+                {"name": s["name"], "text": "Detailed content " * 12}
+                for s in standalone["sections"]
+            ],
+            "budget": [],
+        },
+    )
+    assert patched.status_code == 200
+    v_patched = patched.json["version"]
+    audited = api(app, "POST", f"{path}/audits", first, {"version": v_patched})
+    assert audited.status_code == 201
+    ready = api(app, "POST", f"{path}/status", first, {"version": v_patched, "status": "ready"})
+    assert ready.status_code == 200
+    exported = api(
+        app,
+        "POST",
+        f"{path}/export",
+        first,
+        {"version": ready.json["version"], "format": "markdown"},
+    )
+    assert exported.status_code == 200
+    assert exported.json["checksum"]
 
     # Bounty draft allows empty note and records linkConfirmed / priorityTag
     draft_bounty = api(

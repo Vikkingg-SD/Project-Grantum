@@ -192,9 +192,23 @@ function ExportSession({ grantId, slotKey }: { grantId: string; slotKey: string 
                 agent: 'system',
                 message: 'Loaded work slot bundle into Export',
               });
+              setDownloadError('');
               setBundleNotice(
                 'Loaded Narrative, Pitch Deck Slide Outline, and Requirement Compliance Annex into Export.'
               );
+              if (isApiMode && api && activeApp) {
+                void syncConnectedAttemptWorkbench(
+                  api,
+                  queryClient,
+                  activeApp.id,
+                  slotKey,
+                  'Loaded work slot bundle into Export'
+                ).catch((e: unknown) =>
+                  setDownloadError(
+                    e instanceof Error ? e.message : 'Unable to save export narrative.'
+                  )
+                );
+              }
             }}
           />
           <View style={styles.rowWrap}>

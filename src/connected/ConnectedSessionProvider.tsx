@@ -195,8 +195,8 @@ export function ConnectedSessionProvider({ children }: PropsWithChildren) {
     if (!isApiMode) return INERT_CONTEXT;
     const loading =
       !authError &&
+      !registering &&
       (firebaseUser === undefined ||
-        registering ||
         (Boolean(firebaseUser) && sessionQuery.isPending && !sessionQuery.data));
     return {
       isApiMode: true,

@@ -509,9 +509,22 @@ def update_status(attempt_id):
         ).all()
         for recipient in members:
             g.db.add(Notice(account_id=recipient, message=f"An application was recorded as {new}."))
+    prev_version = attempt.version
+    prev_audit = g.db.scalar(
+        select(Audit).where(Audit.attempt_id == attempt.id, Audit.version == prev_version)
+    )
     attempt.status = new
     attempt.version += 1
-    write_revision(attempt, actor)
+    write_revision(attempt, actor, f"Moved status to {new}")
+    if prev_audit is not None:
+        g.db.add(
+            Audit(
+                attempt_id=attempt.id,
+                version=attempt.version,
+                score=prev_audit.score,
+                missing=list(prev_audit.missing),
+            )
+        )
     return attempt_view(attempt, grant, role)
 
 

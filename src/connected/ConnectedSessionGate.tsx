@@ -1,6 +1,7 @@
 import { useState, type PropsWithChildren } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { usePathname, useRouter } from 'expo-router';
 import { AppButton } from '@/components/atoms/AppButton';
 import { AppText } from '@/components/atoms/AppText';
 import { useTheme } from '@/hooks/useTheme';
@@ -31,7 +32,17 @@ export function ConnectedSessionGate({
     saveSession,
   } = useConnectedSession();
   const theme = useTheme();
+  const pathname = usePathname();
+  const router = useRouter();
   const [mode, setMode] = useState<GateEntry>(entry);
+
+  const handleWelcomeStart = () => {
+    if (pathname === '/dashboard' || pathname === '/connected') {
+      router.push('/signup');
+      return;
+    }
+    setMode('signup');
+  };
 
   if (!isApiMode) return <>{children}</>;
 
@@ -61,7 +72,7 @@ export function ConnectedSessionGate({
           </Card>
         ) : !firebaseUser || registering ? (
           mode === 'welcome' ? (
-            <OnboardingWelcome start={() => setMode('signup')} signIn={() => setMode('signin')} />
+            <OnboardingWelcome start={handleWelcomeStart} signIn={() => setMode('signin')} />
           ) : (
             <OnboardingCredentials
               key={mode}

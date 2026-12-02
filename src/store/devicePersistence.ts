@@ -1,3 +1,5 @@
+import { ENV } from '@/config/env';
+
 export interface DeviceStorage {
   getItem: (key: string) => string | null | Promise<string | null>;
   setItem: (key: string, value: string) => void | Promise<void>;
@@ -6,11 +8,28 @@ export interface DeviceStorage {
 export type PersistenceStatus = 'device-saved' | 'saving' | 'session-only';
 
 // Shared by web and native. A failed read never authorizes overwriting its data.
+// In API mode, workspace stores are backed by PostgreSQL rather than browser localStorage.
 export function createDevicePersistence<T>(
   key: string,
   storage: DeviceStorage | undefined,
   validate: (value: unknown) => value is T
 ) {
+  if (ENV.DATA_SOURCE === 'api') {
+    return {
+      initial: undefined as T | undefined,
+      get hydrated() {
+        return true;
+      },
+      get status(): PersistenceStatus {
+        return 'device-saved';
+      },
+      async hydrate(_apply: (value: T) => void) {},
+      save(_value: T, _onStatus: (next: PersistenceStatus) => void): PersistenceStatus {
+        return 'device-saved';
+      },
+      flush: () => Promise.resolve(),
+    };
+  }
   let initial: T | undefined;
   let hydrated = true;
   let blocked = !storage;
