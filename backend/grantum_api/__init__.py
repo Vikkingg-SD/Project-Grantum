@@ -12,7 +12,7 @@ from .auth import firebase_app_for, firebase_verifier
 from .config import Settings
 from .rate_limit import SlidingWindowLimiter
 
-EXPECTED_SCHEMA_REVISION = "0008"
+EXPECTED_SCHEMA_REVISION = "0009"
 
 
 def create_app(settings=None, *, test_verifier=None):
@@ -138,6 +138,11 @@ def create_app(settings=None, *, test_verifier=None):
             "accountExport": True,
             "accountDeletion": True,
             "cursorPagination": True,
+            "standaloneAttempts": True,
+            "fullProjectDossier": True,
+            "profileAudit": True,
+            "staffCatalogManagement": True,
+            "extendedOpportunityFacets": True,
         }
 
     from .attempts import routes as attempt_routes

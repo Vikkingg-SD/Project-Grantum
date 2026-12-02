@@ -395,7 +395,7 @@ function SignedIn({
             openDiscovery={() => open('Discovery')}
             openWorks={() => open('My Works')}
             openProjects={() => openProject()}
-            selectAttempt={(attempt) => open('Dashboard', attempt.id, attempt.grantId)}
+            selectAttempt={(attempt) => open('Dashboard', attempt.id, attempt.grantId ?? undefined)}
             openAttempt={(id, grantId) => open('Application', id, grantId, 'Drafting')}
           />
         )}

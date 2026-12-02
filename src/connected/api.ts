@@ -14,9 +14,29 @@ export type ConnectedGrantComparison = {
 
 export type ConnectedGrant = GrantDetail & {
   category?: string;
+  stage?: string;
+  participation?: string;
+  teamSize?: string;
+  eligibilityCriteria?: string[];
   saved?: boolean;
   profileComplete?: boolean;
   comparison?: ConnectedGrantComparison;
+};
+
+export type OpportunityInput = {
+  id: string;
+  title: string;
+  funder: string;
+  deadline: string;
+  amount: string;
+  region: string;
+  category: string;
+  stage?: string;
+  participation?: string;
+  teamSize?: string;
+  summary: string;
+  requirements: string[];
+  eligibilityCriteria?: string[];
 };
 
 export type Role = 'owner' | 'editor' | 'reviewer' | 'viewer';
@@ -31,11 +51,24 @@ export const workStatusLabels: Record<WorkStatus, string> = {
 };
 export type Format = 'markdown' | 'notebook' | 'word' | 'pdf';
 export type OutputKind = 'application' | 'pitch-deck' | 'document';
-export type Section = { name: string; text: string };
+export type Section = {
+  name: string;
+  text: string;
+  id?: string;
+  description?: string;
+  evidence?: string;
+  isCustom?: boolean;
+};
 export type BudgetLine = {
   name: string;
   amountMinor: number;
   currency: 'USD' | 'EUR' | 'KZT' | 'GBP';
+};
+export type AccountPreferences = {
+  readNotificationIds?: string[];
+  supportPromptDismissedAt?: string | null;
+  activeProjectId?: string | null;
+  activeChosenApplicationId?: string | null;
 };
 export type Session = {
   id: string;
@@ -45,46 +78,109 @@ export type Session = {
   profileCompleted: boolean;
   analyticsAvailable: boolean;
   analyticsOptIn: boolean;
+  digestEnabled?: boolean;
+  preferences?: AccountPreferences;
 };
 export type StarterProject = { name: string; projectType: string; projectRole: string };
 export type OnboardingInput = { displayName?: string; project: StarterProject };
 type OnboardingPresets = { projectTypes: string[]; projectRoles: string[] };
+export type ProjectDossier = {
+  mission?: string;
+  problem?: string;
+  solution?: string;
+  beneficiaries?: string;
+  budget?: string;
+  region?: string;
+  entityType?: string;
+  teamLead?: string;
+  vaultDocs?: string[];
+};
+export type ProfileAuditFieldResult = {
+  key: string;
+  label: string;
+  score: number;
+  status: 'needs-detail' | 'review-required' | 'audited';
+  note: string;
+};
+export type ProjectProfileAudit = {
+  score: number;
+  contentSignature: string;
+  auditedAt: string;
+  fields: ProfileAuditFieldResult[];
+  recommendations: string[];
+  fieldFingerprints: Record<string, string>;
+};
+export type ProjectAuditPayload = ProjectProfileAudit & { version: number };
 export type ProjectInput = {
   name: string;
   description: string;
   region: string;
   legalEntity: string;
+  projectType?: string | null;
+  dossier?: ProjectDossier;
 };
 export type Project = ProjectInput & {
   id: string;
   archived: boolean;
+  archivedAt?: string | null;
   version: number;
   role: Role;
   projectType: string | null;
   projectRole: string | null;
   profileComplete?: boolean;
+  profileAudit?: ProjectProfileAudit | null;
 };
 export type ProjectRevision = {
   version: number;
   summary: string;
   name: string;
+  description?: string;
   region: string;
   legalEntity: string;
+  dossier?: ProjectDossier;
   archived: boolean;
   createdAt: string;
 };
 export type Member = { id: string; displayName: string; role: Role };
 export type DocumentInfo = { id: string; name: string; size: number; checksum: string };
+export type WorkbenchMeta = {
+  pitchSlides?: { id: string; title: string; bulletPoints: string }[];
+  requirementMappings?: {
+    id: string;
+    requirement: string;
+    sourceUrl?: string;
+    sectionId?: string;
+    evidenceUrl?: string;
+    owner?: string;
+    reviewStatus?: 'drafting' | 'in-review' | 'approved';
+  }[];
+  budgetConfig?: {
+    fundingCap?: string;
+    overheadPctCap?: string;
+    overheadAmount?: string;
+    items?: { id: string; description: string; quantity: string; unitRate: string }[];
+  };
+  preflight?: Record<string, unknown>;
+  activityLog?: Record<string, unknown>[];
+  exportedFormats?: string[];
+  auditedSignature?: string | null;
+  submittedDestination?: string | null;
+  awardMeta?: Record<string, unknown>;
+};
 export type Attempt = {
   id: string;
   projectId: string;
-  grantId: string;
+  grantId: string | null;
   grantTitle: string;
   title: string;
   role: Role;
   version: number;
   profileVersion: number | null;
   status: WorkStatus;
+  templateKind?: string;
+  templateApplied?: boolean;
+  removedCatalogSections?: string[];
+  workbenchMeta?: WorkbenchMeta;
   requirements: string[];
   sections: Section[];
   budget: BudgetLine[];
@@ -103,7 +199,14 @@ export type Audit = {
   current: boolean;
   createdAt: string;
 };
-export type Revision = { version: number; status: WorkStatus; createdAt: string };
+export type Revision = {
+  version: number;
+  status: WorkStatus;
+  createdAt: string;
+  summary?: string;
+  authorName?: string;
+  snapshot?: Record<string, unknown>;
+};
 export type WorkplanTaskStatus = 'open' | 'verified' | 'marked_done';
 export type WorkplanTask = {
   key: string;
@@ -115,7 +218,13 @@ export type WorkplanTask = {
   updatedByRole: Role | null;
   updatedAt: string | null;
 };
-export type Notice = { id: string; message: string; read: boolean; createdAt: string };
+export type Notice = {
+  id: string;
+  message: string;
+  read: boolean;
+  createdAt: string;
+  destination?: string | null;
+};
 export type BountyStatus = 'draft' | 'pending' | 'approved' | 'rejected' | 'changes_requested';
 export type Bounty = {
   id: string;
@@ -128,6 +237,10 @@ export type Bounty = {
   status: BountyStatus;
   reviewNote: string | null;
   version: number;
+  linkConfirmed?: boolean;
+  priorityTag?: string;
+  createdAt?: string;
+  submittedAt?: string | null;
 };
 export type ExportFile = {
   name: string;
@@ -143,7 +256,7 @@ export type Dashboard = {
   profileCompletionPct: number;
   activeDraft: {
     attemptId: string;
-    grantId: string;
+    grantId: string | null;
     title: string;
     grantTitle?: string;
     completionPct: number;
@@ -164,7 +277,7 @@ function validate<T>(value: T, shape: (item: T) => boolean): T {
 function checkAttempt(value: Attempt) {
   return (
     typeof value.id === 'string' &&
-    typeof value.grantId === 'string' &&
+    (value.grantId === null || typeof value.grantId === 'string') &&
     typeof value.title === 'string' &&
     Number.isInteger(value.version) &&
     Array.isArray(value.sections) &&
@@ -224,6 +337,32 @@ export function connectedApi(user?: User) {
         await request<Session>('/api/v1/auth/me', { method: 'PATCH', body: { displayName } }),
         checkSession
       ),
+    saveAccountSettings: async (body: {
+      displayName: string;
+      analyticsOptIn?: boolean;
+      digestEnabled?: boolean;
+      preferences?: AccountPreferences;
+    }) =>
+      validate(await request<Session>('/api/v1/auth/me', { method: 'PATCH', body }), checkSession),
+    auditProject: (projectId: string, body: ProjectAuditPayload) =>
+      request<Project>('/api/v1/projects/' + encodeURIComponent(projectId) + '/audit', {
+        method: 'POST',
+        body,
+      }),
+    createStandaloneAttempt: async (body: {
+      projectId: string;
+      requestKey: string;
+      title: string;
+      templateKind?: string;
+      sections?: Section[];
+    }) =>
+      validate(
+        await request<Attempt>('/api/v1/attempts', {
+          method: 'POST',
+          body: { ...body, grantId: null },
+        }),
+        checkAttempt
+      ),
     finishOnboarding: async (input: OnboardingInput) =>
       validate(
         await request<Session>('/api/v1/auth/onboarding', { method: 'POST', body: input }),
@@ -247,6 +386,9 @@ export function connectedApi(user?: User) {
       filters?: {
         regions?: string[];
         categories?: string[];
+        stages?: string[];
+        participations?: string[];
+        teamSizes?: string[];
         savedOnly?: boolean;
         projectId?: string;
       }
@@ -255,6 +397,10 @@ export function connectedApi(user?: User) {
       if (term) search.set('q', term);
       for (const region of filters?.regions ?? []) search.append('region', region);
       for (const category of filters?.categories ?? []) search.append('category', category);
+      for (const stage of filters?.stages ?? []) search.append('stage', stage);
+      for (const participation of filters?.participations ?? [])
+        search.append('participation', participation);
+      for (const teamSize of filters?.teamSizes ?? []) search.append('teamSize', teamSize);
       if (filters?.savedOnly) search.set('saved', 'true');
       if (filters?.projectId) search.set('projectId', filters.projectId);
       const query = search.toString();
@@ -262,6 +408,15 @@ export function connectedApi(user?: User) {
         public: !user,
       });
     },
+    staffCreateGrant: (body: OpportunityInput) =>
+      request<ConnectedGrant>('/api/v1/staff/grants', { method: 'POST', body }),
+    staffUpdateGrant: (id: string, body: Omit<OpportunityInput, 'id'>) =>
+      request<ConnectedGrant>('/api/v1/staff/grants/' + encodeURIComponent(id), {
+        method: 'PATCH',
+        body,
+      }),
+    staffDeleteGrant: (id: string) =>
+      request<void>('/api/v1/staff/grants/' + encodeURIComponent(id), { method: 'DELETE' }),
     grantDetail: (id: string, projectId?: string) => {
       const query = projectId ? '?projectId=' + encodeURIComponent(projectId) : '';
       return request<ConnectedGrant>('/api/v1/grants/' + encodeURIComponent(id) + query, {

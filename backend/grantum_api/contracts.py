@@ -1,11 +1,19 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 from .link_verifier import normalize_and_validate_public_url
 
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+BountyTitle = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 Line = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 SummaryLine = Annotated[str, StringConstraints(strip_whitespace=True, max_length=240)]
 Version = Annotated[int, Field(ge=1, le=2_147_483_647)]
@@ -13,24 +21,43 @@ OutputKind = Literal["application", "pitch-deck", "document"]
 Identifier = Annotated[
     str, StringConstraints(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
 ]
+ProjectType = Literal[
+    "Startup",
+    "NGO",
+    "R&D",
+    "grant",
+    "startup",
+    "rd",
+    "social",
+    "invention",
+    "other",
+]
+ProjectRole = Literal["Founder", "Co-Founder", "Member"]
 
 
 class Payload(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
 
 
+class AccountPreferences(Payload):
+    readNotificationIds: list[Annotated[str, Field(max_length=120)]] | None = Field(
+        default=None, max_length=200
+    )
+    supportPromptDismissedAt: str | None = Field(default=None, max_length=64)
+    activeProjectId: str | None = Field(default=None, max_length=64)
+    activeChosenApplicationId: str | None = Field(default=None, max_length=64)
+
+
 class AccountSettings(Payload):
     displayName: Title
     analyticsOptIn: bool | None = None
-
-
-ProjectType = Literal["Startup", "NGO", "R&D"]
-ProjectRole = Literal["Founder", "Co-Founder", "Member"]
+    digestEnabled: bool | None = None
+    preferences: AccountPreferences | None = None
 
 
 class StarterProject(Payload):
     name: Title
-    projectType: ProjectType
+    projectType: Literal["Startup", "NGO", "R&D"]
     projectRole: ProjectRole
 
 
@@ -39,11 +66,27 @@ class OnboardingPayload(Payload):
     project: StarterProject
 
 
+class ProjectDossier(Payload):
+    mission: str = Field(default="", max_length=4000)
+    problem: str = Field(default="", max_length=4000)
+    solution: str = Field(default="", max_length=4000)
+    beneficiaries: str = Field(default="", max_length=4000)
+    budget: str = Field(default="", max_length=4000)
+    region: str = Field(default="", max_length=500)
+    entityType: str = Field(default="", max_length=120)
+    teamLead: str = Field(default="", max_length=240)
+    vaultDocs: list[Annotated[str, Field(max_length=180)]] = Field(
+        default_factory=list, max_length=30
+    )
+
+
 class ProjectPayload(Payload):
     name: Title
     description: str = Field(default="", max_length=8000)
-    region: str = Field(default="", max_length=120)
+    region: str = Field(default="", max_length=500)
     legalEntity: str = Field(default="", max_length=120)
+    projectType: ProjectType | None = None
+    dossier: ProjectDossier | None = None
 
 
 class ProjectCreate(ProjectPayload):
@@ -56,27 +99,99 @@ class ProjectUpdate(ProjectPayload):
     changeSummary: SummaryLine = ""
 
 
+class ProfileAuditFieldResult(Payload):
+    key: Annotated[str, Field(max_length=40)]
+    label: Annotated[str, Field(max_length=120)]
+    score: int = Field(ge=0, le=100)
+    status: Literal["needs-detail", "review-required", "audited"]
+    note: str = Field(default="", max_length=500)
+
+
+class ProjectAuditPayload(Payload):
+    version: Version
+    score: int = Field(ge=0, le=100)
+    contentSignature: Annotated[str, Field(min_length=1, max_length=256)]
+    auditedAt: Annotated[str, Field(min_length=1, max_length=64)]
+    fields: list[ProfileAuditFieldResult] = Field(default_factory=list, max_length=16)
+    recommendations: list[Annotated[str, Field(max_length=400)]] = Field(
+        default_factory=list, max_length=24
+    )
+    fieldFingerprints: dict[
+        Annotated[str, Field(max_length=40)], Annotated[str, Field(max_length=256)]
+    ] = Field(default_factory=dict)
+
+
 class MemberPayload(Payload):
     accountId: UUID
     role: Literal["editor", "reviewer", "viewer"]
 
 
-class AttemptPayload(Payload):
-    projectId: UUID
-    grantId: Identifier
-    requestKey: UUID
-    title: Title
-
-
 class Section(Payload):
     name: Title
     text: str = Field(max_length=16000)
+    id: str | None = Field(default=None, max_length=64)
+    description: str | None = Field(default=None, max_length=2000)
+    evidence: str | None = Field(default=None, max_length=2048)
+    isCustom: bool | None = None
+
+
+class AttemptPayload(Payload):
+    projectId: UUID
+    grantId: Identifier | None = None
+    requestKey: UUID
+    title: Title
+    templateKind: ProjectType = "grant"
+    sections: list[Section] | None = Field(default=None, max_length=30)
 
 
 class BudgetLine(Payload):
     name: Title
     amountMinor: int = Field(ge=0, le=100_000_000_000)
     currency: Literal["USD", "EUR", "KZT", "GBP"]
+
+
+class BudgetConfigItem(Payload):
+    id: Annotated[str, Field(max_length=64)]
+    description: str = Field(default="", max_length=240)
+    quantity: str = Field(default="", max_length=32)
+    unitRate: str = Field(default="", max_length=32)
+
+
+class BudgetConfig(Payload):
+    fundingCap: str = Field(default="", max_length=32)
+    overheadPctCap: str = Field(default="", max_length=16)
+    overheadAmount: str = Field(default="", max_length=32)
+    items: list[BudgetConfigItem] = Field(default_factory=list, max_length=50)
+
+
+class PitchSlidePayload(Payload):
+    id: Annotated[str, Field(max_length=64)]
+    title: Annotated[str, Field(max_length=160)]
+    bulletPoints: str = Field(default="", max_length=4000)
+
+
+class RequirementMappingPayload(Payload):
+    id: Annotated[str, Field(max_length=64)]
+    requirement: Annotated[str, Field(max_length=240)]
+    sourceUrl: str = Field(default="", max_length=2048)
+    sectionId: str = Field(default="", max_length=64)
+    evidenceUrl: str = Field(default="", max_length=2048)
+    owner: str = Field(default="", max_length=120)
+    reviewStatus: Literal["drafting", "in-review", "approved"] = "drafting"
+
+
+class WorkbenchMeta(Payload):
+    pitchSlides: list[PitchSlidePayload] | None = Field(default=None, max_length=24)
+    requirementMappings: list[RequirementMappingPayload] | None = Field(default=None, max_length=50)
+    budgetConfig: BudgetConfig | None = None
+    preflight: dict[str, object] | None = None
+    activityLog: list[dict[str, object]] | None = Field(default=None, max_length=100)
+    exportedFormats: list[Annotated[str, Field(max_length=24)]] | None = Field(
+        default=None, max_length=12
+    )
+    auditedSignature: str | None = Field(default=None, max_length=512)
+    submittedDestination: str | None = Field(default=None, max_length=2048)
+    awardMeta: dict[str, object] | None = None
 
 
 class DraftUpdate(Payload):
@@ -89,6 +204,13 @@ class DraftUpdate(Payload):
     )
     exportNarrative: str = Field(default="", max_length=120_000)
     profileVersion: Version | None = None
+    templateKind: ProjectType | None = None
+    templateApplied: bool | None = None
+    removedCatalogSections: list[Annotated[str, Field(max_length=120)]] | None = Field(
+        default=None, max_length=40
+    )
+    workbenchMeta: WorkbenchMeta | None = None
+    commitSummary: SummaryLine = ""
 
     @field_validator("sections")
     @classmethod
@@ -115,17 +237,37 @@ class WorkTransition(Payload):
     reference: Line | None = None
 
 
+class OpportunityPayload(Payload):
+    id: Identifier
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=180)]
+    funder: Title
+    deadline: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=48)]
+    amount: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    region: Title
+    category: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    stage: str = Field(default="", max_length=48)
+    participation: str = Field(default="", max_length=48)
+    teamSize: str = Field(default="", max_length=32)
+    summary: str = Field(min_length=1, max_length=8000)
+    requirements: list[Title] = Field(min_length=1, max_length=30)
+    eligibilityCriteria: list[
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+    ] = Field(default_factory=list, max_length=30)
+
+
 class LinkVerifyPayload(Payload):
     url: str = Field(min_length=1, max_length=2048)
 
 
 class BountyDetails(Payload):
-    title: Title
+    title: BountyTitle
     url: str = Field(min_length=1, max_length=2048)
-    note: Line
+    note: str = Field(default="", max_length=1000)
     region: str = Field(default="", max_length=160)
     prizePool: str = Field(default="", max_length=160)
     mission: str = Field(default="", max_length=500)
+    linkConfirmed: bool = False
+    priorityTag: str = Field(default="#medium-priority", max_length=32)
 
     @field_validator("url")
     @classmethod
@@ -140,10 +282,22 @@ class BountyPayload(BountyDetails):
     requestKey: UUID
     mode: Literal["draft", "submit"] = "submit"
 
+    @model_validator(mode="after")
+    def require_note_when_submitting(self):
+        if self.mode == "submit" and not self.note.strip():
+            raise ValueError("Enter supporting details before submitting for bounty review.")
+        return self
+
 
 class BountyResubmission(BountyDetails):
     version: Version
     submit: bool = True
+
+    @model_validator(mode="after")
+    def require_note_when_submitting(self):
+        if self.submit and not self.note.strip():
+            raise ValueError("Enter supporting details before submitting for bounty review.")
+        return self
 
 
 class BountyReview(Payload):

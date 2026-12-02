@@ -48,10 +48,26 @@ def _lexical_score(grant_text: str, project_text: str, max_points: int) -> int:
 
 
 def is_project_complete(project) -> bool:
+    if project is None or project.archived:
+        return False
+    dossier = getattr(project, "dossier", None) or {}
+    if any(
+        bool(str(dossier.get(k, "")).strip())
+        for k in ("mission", "problem", "solution", "beneficiaries", "budget", "teamLead")
+    ):
+        eff_region = str(dossier.get("region") or project.region or "").strip()
+        eff_entity = str(dossier.get("entityType") or project.legal_entity or "").strip()
+        return bool(
+            project.name.strip()
+            and eff_region
+            and eff_entity
+            and all(
+                bool(str(dossier.get(k, "")).strip())
+                for k in ("mission", "problem", "solution", "beneficiaries", "budget", "teamLead")
+            )
+        )
     return bool(
-        project is not None
-        and not project.archived
-        and project.name.strip()
+        project.name.strip()
         and project.description.strip()
         and project.region.strip()
         and project.legal_entity.strip()
@@ -87,12 +103,33 @@ def evaluate_grant_project_match(grant, project) -> dict:
                     "status": "unknown",
                     "detail": f"Grant ceiling is {grant.amount}.",
                 },
+                *(
+                    [{"rule": crit, "status": "unknown", "detail": crit}]
+                    for crit in (getattr(grant, "eligibility_criteria", None) or [])
+                ),
             ],
         }
 
-    p_region = project.region.strip()
-    p_entity = project.legal_entity.strip()
-    p_desc = project.description.strip()
+    dossier = getattr(project, "dossier", None) or {}
+    p_region = str(dossier.get("region") or project.region or "").strip()
+    p_entity = str(dossier.get("entityType") or project.legal_entity or "").strip()
+    p_mission = str(dossier.get("mission") or project.description or "").strip()
+    p_solution = str(dossier.get("solution") or project.description or "").strip()
+    p_budget = str(dossier.get("budget") or "").strip()
+    p_desc = (
+        " ".join(
+            part
+            for part in (
+                p_mission,
+                str(dossier.get("problem") or "").strip(),
+                p_solution,
+                str(dossier.get("beneficiaries") or "").strip(),
+                p_budget,
+            )
+            if part
+        )
+        or project.description.strip()
+    )
 
     topic_pts = _lexical_score(
         f"{grant.title} {grant.summary} {grant.category}",
@@ -142,23 +179,28 @@ def evaluate_grant_project_match(grant, project) -> dict:
                 "grantLabel": f"{grant.funder} mission ({grant.title})",
                 "grantText": grant.summary,
                 "projectLabel": f"Your project ({project.name})",
-                "projectText": p_desc or "Not completed in Project Profile.",
-                "status": "aligned" if topic_pts >= 16 else ("review" if p_desc else "missing"),
+                "projectText": p_mission or "Not completed in Project Profile.",
+                "status": "aligned" if topic_pts >= 16 else ("review" if p_mission else "missing"),
             },
             {
                 "sectionTitle": "Required sections & deliverables",
                 "grantLabel": "Grant requirements",
                 "grantText": ", ".join(grant.requirements or []) or grant.summary,
-                "projectLabel": "Your project details",
-                "projectText": p_desc or "Not completed in Project Profile.",
-                "status": "aligned" if delivery_pts >= 8 else ("review" if p_desc else "missing"),
+                "projectLabel": "Your solution & delivery plan",
+                "projectText": p_solution or "Not completed in Project Profile.",
+                "status": "aligned"
+                if delivery_pts >= 8
+                else ("review" if p_solution else "missing"),
             },
             {
                 "sectionTitle": "Funding & jurisdiction",
                 "grantLabel": f"{grant.region} · {grant.amount}",
                 "grantText": f"Region: {grant.region} · Funding: {grant.amount}",
-                "projectLabel": "Your region & legal entity",
-                "projectText": f"{p_region or 'Unset'} · {p_entity or 'Unset'}",
+                "projectLabel": "Your region, entity & budget",
+                "projectText": (
+                    f"{p_region or 'Unset'} · {p_entity or 'Unset'}"
+                    + (f" · {p_budget}" if p_budget else "")
+                ),
                 "status": region_status
                 if region_status in {"mismatch", "missing"}
                 else budget_status,
@@ -172,7 +214,7 @@ def evaluate_grant_project_match(grant, project) -> dict:
             },
             {
                 "rule": f"Award Ceiling ({grant.amount})",
-                "status": "review" if p_desc else "unknown",
+                "status": "review" if (p_budget or p_desc) else "unknown",
                 "detail": budget_detail,
             },
             {
@@ -187,5 +229,9 @@ def evaluate_grant_project_match(grant, project) -> dict:
                 if p_entity
                 else "Set legal entity in Project Profile.",
             },
+            *(
+                [{"rule": crit, "status": "review", "detail": crit}]
+                for crit in (getattr(grant, "eligibility_criteria", None) or [])
+            ),
         ],
     }

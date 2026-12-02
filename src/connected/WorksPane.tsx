@@ -212,12 +212,12 @@ export function WorksPane({
                 <AppButton
                   label={'Open ' + record.title}
                   variant="primary"
-                  onPress={() => openAttempt(record.id, record.grantId)}
+                  onPress={() => openAttempt(record.id, record.grantId ?? '')}
                 />
                 <AppButton
                   label="Open Progress Tracking"
                   variant="outline"
-                  onPress={() => openProgress(record.id, record.grantId)}
+                  onPress={() => openProgress(record.id, record.grantId ?? '')}
                 />
               </View>
             </Card>
@@ -282,7 +282,7 @@ export function AttemptPicker({
             <AppButton
               label={'Open ' + record.title}
               variant="outline"
-              onPress={() => openAttempt(record.id, record.grantId)}
+              onPress={() => openAttempt(record.id, record.grantId ?? '')}
             />
             <AppText color="muted">
               {record.grantTitle} · {workStatusLabels[record.status]}

@@ -15,10 +15,11 @@ from .contracts import (
     GrantVisitPayload,
     MemberPayload,
     OnboardingPayload,
+    ProjectAuditPayload,
     ProjectCreate,
     ProjectRole,
-    ProjectType,
     ProjectUpdate,
+    StarterProject,
     VersionPayload,
 )
 from .matching import evaluate_grant_project_match
@@ -65,6 +66,8 @@ def account_view(actor):
         "status": "active",
         "analyticsOptIn": actor.analytics_opt_in,
         "analyticsAvailable": current_app.config["POSTHOG_ENABLED"],
+        "digestEnabled": bool(actor.digest_enabled),
+        "preferences": actor.preferences or {},
     }
 
 
@@ -90,6 +93,13 @@ def save_settings():
         actor.analytics_opt_in = payload.analyticsOptIn
         if not payload.analyticsOptIn:
             discard_pending(g.db, actor.id)
+    if payload.digestEnabled is not None:
+        actor.digest_enabled = payload.digestEnabled
+    if payload.preferences is not None:
+        actor.preferences = {
+            **(actor.preferences or {}),
+            **payload.preferences.model_dump(exclude_none=True),
+        }
     return account_view(actor)
 
 
@@ -312,7 +322,10 @@ def delete_account():
 
 @routes.get("/auth/onboarding/presets")
 def onboarding_presets():
-    return {"projectTypes": get_args(ProjectType), "projectRoles": get_args(ProjectRole)}
+    return {
+        "projectTypes": get_args(StarterProject.model_fields["projectType"].annotation),
+        "projectRoles": get_args(ProjectRole),
+    }
 
 
 @routes.post("/auth/onboarding")
@@ -354,10 +367,14 @@ def grant_view(grant, *, detail=False, saved=False, project=None):
         "matchPct": comparison["score"],
         "profileComplete": comparison["profileComplete"],
         "category": grant.category,
+        "stage": grant.stage or "",
+        "participation": grant.participation or "",
+        "teamSize": grant.team_size or "",
         "saved": bool(saved),
     }
     if detail:
         result["requirements"] = grant.requirements
+        result["eligibilityCriteria"] = grant.eligibility_criteria or []
         result["comparison"] = comparison
     return result
 
@@ -375,10 +392,16 @@ def grants():
                 Opportunity.funder.icontains(term, autoescape=True),
             )
         )
-    for field in ("region", "category"):
-        values = request.args.getlist(field)[:10]
+    for param, col_name in (
+        ("region", "region"),
+        ("category", "category"),
+        ("stage", "stage"),
+        ("participation", "participation"),
+        ("teamSize", "team_size"),
+    ):
+        values = request.args.getlist(param)[:10]
         if values:
-            query = query.where(getattr(Opportunity, field).in_([value[:120] for value in values]))
+            query = query.where(getattr(Opportunity, col_name).in_([v[:120] for v in values]))
     saved_filter = request.args.get("saved", "").strip().lower() in {"1", "true", "yes"}
     if saved_filter:
         actor = account()
@@ -475,6 +498,22 @@ def visit_grant(grant_id):
     return {"grantId": record.id, "visited": True, "matchPct": stored_match}
 
 
+def _merge_dossier_fields(payload, existing_dossier=None):
+    dossier = dict(existing_dossier or {})
+    if payload.dossier is not None:
+        dossier = payload.dossier.model_dump()
+        summary_parts = [
+            dossier.get(k, "").strip()
+            for k in ("mission", "problem", "solution", "beneficiaries", "budget", "teamLead")
+            if dossier.get(k, "").strip()
+        ]
+        description = payload.description or "\n\n".join(summary_parts)
+        region = dossier.get("region", "").strip() or payload.region
+        legal_entity = dossier.get("entityType", "").strip() or payload.legalEntity
+        return dossier, description[:8000], region[:500], legal_entity[:120]
+    return dossier, payload.description, payload.region, payload.legalEntity
+
+
 def project_snapshot(project):
     return {
         "name": project.name,
@@ -482,7 +521,10 @@ def project_snapshot(project):
         "region": project.region,
         "legalEntity": project.legal_entity,
         "projectType": project.project_type,
+        "dossier": project.dossier or {},
         "archived": project.archived,
+        "archivedAt": project.archived_at.isoformat() if project.archived_at else None,
+        "profileAudit": project.profile_audit,
     }
 
 
@@ -508,6 +550,22 @@ def initialize_project(project, actor, project_role=None):
 
 
 def is_project_profile_complete(project):
+    dossier = project.dossier or {}
+    if any(
+        bool(str(dossier.get(k, "")).strip())
+        for k in ("mission", "problem", "solution", "beneficiaries", "budget", "teamLead")
+    ):
+        eff_region = str(dossier.get("region") or project.region or "").strip()
+        eff_entity = str(dossier.get("entityType") or project.legal_entity or "").strip()
+        return bool(
+            project.name.strip()
+            and eff_region
+            and eff_entity
+            and all(
+                bool(str(dossier.get(k, "")).strip())
+                for k in ("mission", "problem", "solution", "beneficiaries", "budget", "teamLead")
+            )
+        )
     return bool(
         project.name.strip()
         and project.description.strip()
@@ -524,9 +582,12 @@ def project_view(project, role, project_role=None):
         "region": project.region,
         "legalEntity": project.legal_entity,
         "projectType": project.project_type,
+        "dossier": project.dossier or {},
         "projectRole": project_role,
         "profileComplete": is_project_profile_complete(project),
+        "profileAudit": project.profile_audit,
         "archived": project.archived,
+        "archivedAt": project.archived_at.isoformat() if project.archived_at else None,
         "version": project.version,
         "role": role,
     }
@@ -552,14 +613,17 @@ def create_project():
     key = str(payload.requestKey)
     values = payload.model_dump(exclude={"requestKey"})
     checksum = sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+    dossier, description, region, legal_entity = _merge_dossier_fields(payload)
     project_id = g.db.scalar(
         insert(Project)
         .values(
             id=new_id(),
             name=payload.name,
-            description=payload.description,
-            region=payload.region,
-            legal_entity=payload.legalEntity,
+            description=description,
+            region=region,
+            legal_entity=legal_entity,
+            project_type=payload.projectType,
+            dossier=dossier,
             creation_account_id=actor.id,
             creation_request_key=key,
             creation_hash=checksum,
@@ -591,18 +655,35 @@ def save_project(project_id):
     require_version(project, payload.version)
     if (project.archived or payload.archived) and role != "owner":
         abort(403, "Only a project owner can archive or restore it.")
+    dossier, description, region, legal_entity = _merge_dossier_fields(payload, project.dossier)
     values = {
         "name": payload.name,
-        "description": payload.description,
-        "region": payload.region,
-        "legal_entity": payload.legalEntity,
+        "description": description,
+        "region": region,
+        "legal_entity": legal_entity,
+        "project_type": (
+            payload.projectType if payload.projectType is not None else project.project_type
+        ),
+        "dossier": dossier,
         "archived": payload.archived,
     }
     if any(getattr(project, key) != value for key, value in values.items()):
         for key, value in values.items():
             setattr(project, key, value)
+        project.archived_at = datetime.now(UTC) if payload.archived else None
         project.version += 1
         write_project_revision(project, actor, payload.changeSummary)
+    membership = g.db.get(Membership, (project.id, actor.id))
+    return project_view(project, role, membership.project_role)
+
+
+@routes.post("/projects/<project_id>/audit")
+def save_project_profile_audit(project_id):
+    actor = account()
+    payload = parse(ProjectAuditPayload)
+    project, role = project_access(project_id, actor, roles={"owner", "editor"}, lock=True)
+    require_version(project, payload.version)
+    project.profile_audit = payload.model_dump(exclude={"version"})
     membership = g.db.get(Membership, (project.id, actor.id))
     return project_view(project, role, membership.project_role)
 
@@ -619,11 +700,15 @@ def project_revisions(project_id):
     return [
         {
             "version": entry.version,
+            "actorId": entry.actor_id,
             "summary": entry.summary,
             "name": entry.snapshot["name"],
             "region": entry.snapshot["region"],
             "legalEntity": entry.snapshot["legalEntity"],
+            "projectType": entry.snapshot.get("projectType"),
+            "dossier": entry.snapshot.get("dossier", {}),
             "archived": entry.snapshot["archived"],
+            "snapshot": entry.snapshot,
             "createdAt": entry.created_at.isoformat(),
         }
         for entry in entries
@@ -644,6 +729,8 @@ def restore_project_revision(project_id, version):
     project.description = entry.snapshot["description"]
     project.region = entry.snapshot["region"]
     project.legal_entity = entry.snapshot["legalEntity"]
+    project.project_type = entry.snapshot.get("projectType", project.project_type)
+    project.dossier = entry.snapshot.get("dossier", {})
     project.version += 1
     write_project_revision(project, actor, f"Restored revision #{version}")
     membership = g.db.get(Membership, (project.id, actor.id))
@@ -654,14 +741,15 @@ def restore_project_revision(project_id, version):
 def members(project_id):
     project, _ = project_access(project_id, account())
     query = (
-        select(Account.id, Account.display_name, Membership.role)
+        select(Account.id, Account.display_name, Membership.role, Membership.project_role)
         .join(Membership)
         .where(Membership.project_id == project.id)
         .order_by(Account.display_name)
         .limit(200)
     )
     return [
-        {"id": uid, "displayName": name, "role": role} for uid, name, role in g.db.execute(query)
+        {"id": uid, "displayName": name, "role": role, "projectRole": p_role}
+        for uid, name, role, p_role in g.db.execute(query)
     ]
 
 
