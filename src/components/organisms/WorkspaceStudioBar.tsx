@@ -272,7 +272,7 @@ export function WorkspaceStudioBar({ mode = 'full' }: WorkspaceStudioBarProps) {
                   variant="outline"
                   selected={proj.id === activeProjectId}
                   label={proj.name}
-                  accessibilityLabel={`Switch project: ${proj.name}`}
+                  accessibilityLabel={`${proj.name}. Switch project`}
                   onPress={() => {
                     setStudioError('');
                     if (proj.id !== activeProjectId) {
@@ -415,7 +415,7 @@ export function WorkspaceStudioBar({ mode = 'full' }: WorkspaceStudioBarProps) {
                       option.grantId === selectedGrantId && option.attemptId === application?.id
                     }
                     label={`${option.title} (${option.statusLabel})`}
-                    accessibilityLabel={`Switch application: ${option.title} (${option.statusLabel})`}
+                    accessibilityLabel={`${option.title} (${option.statusLabel}). Switch application`}
                     onPress={() => handleSelectGrant(option.grantId, option.attemptId)}
                   />
                 ))}

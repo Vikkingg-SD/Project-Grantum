@@ -56,6 +56,7 @@ import type {
 } from './api';
 import {
   createRequestUuid,
+  enqueueAttemptMutation,
   getAttemptVersion,
   getBountyVersion,
   getProjectVersion,
@@ -554,12 +555,11 @@ export async function hydrateConnectedWorkspace(
     }
   });
 
-  const mergedBounties = new Map<string, Bounty>();
   for (const bounty of [...ownBounties, ...staffBounties]) {
     setBountyVersion(bounty.id, bounty.version);
-    mergedBounties.set(bounty.id, bounty);
   }
-  const sourceEntries = Array.from(mergedBounties.values()).map(mapBackendBountyToSourceSuggestion);
+  const sourceEntries = ownBounties.map(mapBackendBountyToSourceSuggestion);
+  const staffBountyEntries = staffBounties.map(mapBackendBountyToSourceSuggestion);
 
   const savedGrantIds = grantsList.filter((grant) => grant.saved).map((grant) => grant.id);
   const prefs = session.preferences ?? {};
@@ -631,6 +631,7 @@ export async function hydrateConnectedWorkspace(
   });
 
   queryClient.setQueryData(['connected', 'notices'], notices);
+  queryClient.setQueryData(['connected', 'staff-bounties'], staffBountyEntries);
   queryClient.setQueryData<ConnectedGrant[]>(['connected', 'raw-grants'], grantsList);
 }
 
@@ -829,6 +830,7 @@ export async function toggleConnectedArchiveProject(
   archived: boolean
 ): Promise<Project> {
   const current = await fetchProjectById(api, projectId);
+  const version = getProjectVersion(projectId) ?? current.version;
   const updated = await api.patch<Project>(`/projects/${encodeURIComponent(projectId)}`, {
     name: current.name,
     description: current.description,
@@ -836,10 +838,11 @@ export async function toggleConnectedArchiveProject(
     legalEntity: current.legalEntity,
     projectType: current.projectType ?? 'startup',
     dossier: current.dossier,
-    version: current.version,
+    version,
     archived,
     changeSummary: archived ? 'Archived project' : 'Restored project',
   });
+  setProjectVersion(updated.id, updated.version);
   const revs = await api.get<ProjectRevision[]>(
     `/projects/${encodeURIComponent(updated.id)}/revisions`
   );
@@ -991,31 +994,33 @@ export async function syncConnectedAttemptProfile(
   attemptId: string,
   profileVersion: number
 ): Promise<Attempt> {
-  let version = getAttemptVersion(attemptId);
-  const current = await api.attempt(attemptId);
-  version = version ?? current.version;
-  const updated = await api.patch<Attempt>(`/attempts/${encodeURIComponent(attemptId)}`, {
-    version,
-    title: current.title,
-    sections: current.sections,
-    budget: current.budget,
-    outputs: current.outputs,
-    exportNarrative: current.exportNarrative,
-    profileVersion,
-    commitSummary: `Pull project profile v${profileVersion}`,
+  return enqueueAttemptMutation(attemptId, async () => {
+    let version = getAttemptVersion(attemptId);
+    const current = await api.attempt(attemptId);
+    version = version ?? current.version;
+    const updated = await api.patch<Attempt>(`/attempts/${encodeURIComponent(attemptId)}`, {
+      version,
+      title: current.title,
+      sections: current.sections,
+      budget: current.budget,
+      outputs: current.outputs,
+      exportNarrative: current.exportNarrative,
+      profileVersion,
+      commitSummary: `Pull project profile v${profileVersion}`,
+    });
+    setAttemptVersion(updated.id, updated.version);
+    const bundle = mapBackendAttemptToBundle(updated);
+    useWorkspaceStore.setState((prev) => ({
+      workspace: {
+        ...prev.workspace,
+        applications: prev.workspace.applications.map((item) =>
+          item.id === bundle.id ? bundle : item
+        ),
+      },
+    }));
+    await queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
+    return updated;
   });
-  setAttemptVersion(updated.id, updated.version);
-  const bundle = mapBackendAttemptToBundle(updated);
-  useWorkspaceStore.setState((prev) => ({
-    workspace: {
-      ...prev.workspace,
-      applications: prev.workspace.applications.map((item) =>
-        item.id === bundle.id ? bundle : item
-      ),
-    },
-  }));
-  await queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
-  return updated;
 }
 
 export async function transitionConnectedAttemptStatus(
@@ -1025,29 +1030,31 @@ export async function transitionConnectedAttemptStatus(
   status: WorkStatus,
   reference?: string
 ): Promise<Attempt> {
-  const current = await api.attempt(attemptId);
-  const version = getAttemptVersion(attemptId) ?? current.version;
-  const updated = await api.post<Attempt>(`/attempts/${encodeURIComponent(attemptId)}/status`, {
-    version,
-    status,
-    ...(reference ? { reference } : {}),
+  return enqueueAttemptMutation(attemptId, async () => {
+    const current = await api.attempt(attemptId);
+    const version = getAttemptVersion(attemptId) ?? current.version;
+    const updated = await api.post<Attempt>(`/attempts/${encodeURIComponent(attemptId)}/status`, {
+      version,
+      status,
+      ...(reference ? { reference } : {}),
+    });
+    setAttemptVersion(updated.id, updated.version);
+    const bundle = mapBackendAttemptToBundle(updated);
+    useWorkspaceStore.setState((prev) => ({
+      workspace: {
+        ...prev.workspace,
+        applications: prev.workspace.applications.map((item) =>
+          item.id === bundle.id ? bundle : item
+        ),
+      },
+      awardedApplicationIds:
+        updated.status === 'awarded' && !prev.awardedApplicationIds.includes(updated.id)
+          ? [...prev.awardedApplicationIds, updated.id]
+          : prev.awardedApplicationIds,
+    }));
+    await queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
+    return updated;
   });
-  setAttemptVersion(updated.id, updated.version);
-  const bundle = mapBackendAttemptToBundle(updated);
-  useWorkspaceStore.setState((prev) => ({
-    workspace: {
-      ...prev.workspace,
-      applications: prev.workspace.applications.map((item) =>
-        item.id === bundle.id ? bundle : item
-      ),
-    },
-    awardedApplicationIds:
-      updated.status === 'awarded' && !prev.awardedApplicationIds.includes(updated.id)
-        ? [...prev.awardedApplicationIds, updated.id]
-        : prev.awardedApplicationIds,
-  }));
-  await queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
-  return updated;
 }
 
 export function resolveAttemptIdForSlot(slotKey: string): string | null {
@@ -1067,127 +1074,129 @@ export async function syncConnectedAttemptWorkbench(
   slotKey: string,
   commitSummary = ''
 ): Promise<Attempt> {
-  const { workspace } = useWorkspaceStore.getState();
-  const bundle = workspace.applications.find((item) => item.id === attemptId);
-  const work = useWorkbenchStore.getState().work[slotKey];
-  const budgetRecord = useBudgetStore.getState().records[slotKey];
-  const progressRecord = useProgressStore.getState().records[slotKey];
-  const draftState = useDraftStore.getState().drafts[slotKey];
-  const preflightRecords = useEligibilityPreflightStore.getState().records;
+  return enqueueAttemptMutation(attemptId, async () => {
+    const { workspace } = useWorkspaceStore.getState();
+    const bundle = workspace.applications.find((item) => item.id === attemptId);
+    const work = useWorkbenchStore.getState().work[slotKey];
+    const budgetRecord = useBudgetStore.getState().records[slotKey];
+    const progressRecord = useProgressStore.getState().records[slotKey];
+    const draftState = useDraftStore.getState().drafts[slotKey];
+    const preflightRecords = useEligibilityPreflightStore.getState().records;
 
-  const current = await api.attempt(attemptId);
-  const version = getAttemptVersion(attemptId) ?? current.version;
+    const current = await api.attempt(attemptId);
+    const version = getAttemptVersion(attemptId) ?? current.version;
 
-  const mappedSections =
-    work && work.sections.length > 0
-      ? work.sections.map((section) => ({
-          id: section.id,
-          name: section.title,
-          text: section.text,
-          evidence: section.evidence,
-          description: section.description,
-          isCustom: section.isCustom,
-        }))
-      : current.sections;
+    const mappedSections =
+      work && work.sections.length > 0
+        ? work.sections.map((section) => ({
+            id: section.id,
+            name: section.title,
+            text: section.text,
+            evidence: section.evidence,
+            description: section.description,
+            isCustom: section.isCustom,
+          }))
+        : current.sections;
 
-  const outputs: OutputKind[] = work && work.outputs.length > 0 ? work.outputs : current.outputs;
+    const outputs: OutputKind[] = work && work.outputs.length > 0 ? work.outputs : current.outputs;
 
-  const budgetLines =
-    budgetRecord && budgetRecord.items.length > 0
-      ? budgetRecord.items
-          .map((item) => {
-            const qty = parsePositiveQuantity(item.quantity);
-            const rate = parseNonNegativeAmount(item.unitRate);
-            const amountMinor = qty !== null && rate !== null ? Math.round(qty * rate * 100) : 0;
-            return {
-              name: item.description.trim() || 'Budget item',
-              amountMinor,
-              currency: 'USD' as const,
-            };
-          })
-          .filter((item) => item.name.length > 0)
-      : current.budget;
+    const budgetLines =
+      budgetRecord && budgetRecord.items.length > 0
+        ? budgetRecord.items
+            .map((item) => {
+              const qty = parsePositiveQuantity(item.quantity);
+              const rate = parseNonNegativeAmount(item.unitRate);
+              const amountMinor = qty !== null && rate !== null ? Math.round(qty * rate * 100) : 0;
+              return {
+                name: item.description.trim() || 'Budget item',
+                amountMinor,
+                currency: 'USD' as const,
+              };
+            })
+            .filter((item) => item.name.length > 0)
+        : current.budget;
 
-  const matchingPreflight = bundle
-    ? Object.values(preflightRecords)
-        .filter((rec) => rec.projectId === bundle.projectId && rec.grantId === bundle.grantId)
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]
-    : undefined;
+    const matchingPreflight = bundle
+      ? Object.values(preflightRecords)
+          .filter((rec) => rec.projectId === bundle.projectId && rec.grantId === bundle.grantId)
+          .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]
+      : undefined;
 
-  const workbenchMeta = {
-    ...(current.workbenchMeta ?? {}),
-    ...(work?.pitchSlides ? { pitchSlides: work.pitchSlides } : {}),
-    ...(work?.requirementMappings ? { requirementMappings: work.requirementMappings } : {}),
-    ...(budgetRecord
-      ? {
-          budgetConfig: {
-            fundingCap: budgetRecord.fundingCap,
-            overheadPctCap: budgetRecord.overheadPctCap,
-            overheadAmount: budgetRecord.overheadAmount,
-            items: budgetRecord.items,
-          },
-        }
-      : {}),
-    ...(matchingPreflight
-      ? { preflight: matchingPreflight as unknown as Record<string, unknown> }
-      : {}),
-    ...(progressRecord
-      ? {
-          activityLog: progressRecord.activityLog as unknown as Record<string, unknown>[],
-          exportedFormats: progressRecord.exportedFormats,
-        }
-      : {}),
-    ...(draftState?.auditedSignature || work?.auditedSignature
-      ? { auditedSignature: draftState?.auditedSignature ?? work?.auditedSignature ?? null }
-      : {}),
-  };
+    const workbenchMeta = {
+      ...(current.workbenchMeta ?? {}),
+      ...(work?.pitchSlides ? { pitchSlides: work.pitchSlides } : {}),
+      ...(work?.requirementMappings ? { requirementMappings: work.requirementMappings } : {}),
+      ...(budgetRecord
+        ? {
+            budgetConfig: {
+              fundingCap: budgetRecord.fundingCap,
+              overheadPctCap: budgetRecord.overheadPctCap,
+              overheadAmount: budgetRecord.overheadAmount,
+              items: budgetRecord.items,
+            },
+          }
+        : {}),
+      ...(matchingPreflight
+        ? { preflight: matchingPreflight as unknown as Record<string, unknown> }
+        : {}),
+      ...(progressRecord
+        ? {
+            activityLog: progressRecord.activityLog as unknown as Record<string, unknown>[],
+            exportedFormats: progressRecord.exportedFormats,
+          }
+        : {}),
+      ...(draftState?.auditedSignature || work?.auditedSignature
+        ? { auditedSignature: draftState?.auditedSignature ?? work?.auditedSignature ?? null }
+        : {}),
+    };
 
-  const updated = await api.patch<Attempt>(`/attempts/${encodeURIComponent(attemptId)}`, {
-    version,
-    title: current.title,
-    sections: mappedSections,
-    budget: budgetLines,
-    outputs,
-    exportNarrative: draftState?.exportDocument ?? current.exportNarrative,
-    templateKind: work?.kind ?? current.templateKind,
-    templateApplied: work ? Boolean(work.templateApplied) : current.templateApplied,
-    removedCatalogSections: work?.removedCatalogSections ?? current.removedCatalogSections,
-    workbenchMeta,
-    commitSummary,
-  });
-  setAttemptVersion(updated.id, updated.version);
+    const updated = await api.patch<Attempt>(`/attempts/${encodeURIComponent(attemptId)}`, {
+      version,
+      title: current.title,
+      sections: mappedSections,
+      budget: budgetLines,
+      outputs,
+      exportNarrative: draftState?.exportDocument ?? current.exportNarrative,
+      templateKind: work?.kind ?? current.templateKind,
+      templateApplied: work ? Boolean(work.templateApplied) : current.templateApplied,
+      removedCatalogSections: work?.removedCatalogSections ?? current.removedCatalogSections,
+      workbenchMeta,
+      commitSummary,
+    });
+    setAttemptVersion(updated.id, updated.version);
 
-  const nextBundle = mapBackendAttemptToBundle(updated);
-  useWorkspaceStore.setState((prev) => ({
-    workspace: {
-      ...prev.workspace,
-      applications: prev.workspace.applications.map((item) =>
-        item.id === nextBundle.id ? nextBundle : item
-      ),
-    },
-  }));
-
-  if (commitSummary) {
-    const [revs, audits] = await Promise.all([
-      api.get<Revision[]>(`/attempts/${encodeURIComponent(attemptId)}/revisions`),
-      api.get<Audit[]>(`/attempts/${encodeURIComponent(attemptId)}/audits`),
-    ]);
-    const refreshedWorkbench = mapBackendAttemptToWorkbench(updated, revs, audits);
-    useWorkbenchStore.setState((prev) => ({
-      work: {
-        ...prev.work,
-        [slotKey]: refreshedWorkbench,
+    const nextBundle = mapBackendAttemptToBundle(updated);
+    useWorkspaceStore.setState((prev) => ({
+      workspace: {
+        ...prev.workspace,
+        applications: prev.workspace.applications.map((item) =>
+          item.id === nextBundle.id ? nextBundle : item
+        ),
       },
     }));
-  }
 
-  const grantKey = updated.grantId ?? STANDALONE_GRANT_ID;
-  await Promise.all([
-    queryClient.invalidateQueries({ queryKey: queryKeys.dashboard }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.draft(grantKey) }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.audit(grantKey, slotKey) }),
-  ]);
-  return updated;
+    if (commitSummary) {
+      const [revs, audits] = await Promise.all([
+        api.get<Revision[]>(`/attempts/${encodeURIComponent(attemptId)}/revisions`),
+        api.get<Audit[]>(`/attempts/${encodeURIComponent(attemptId)}/audits`),
+      ]);
+      const refreshedWorkbench = mapBackendAttemptToWorkbench(updated, revs, audits);
+      useWorkbenchStore.setState((prev) => ({
+        work: {
+          ...prev.work,
+          [slotKey]: refreshedWorkbench,
+        },
+      }));
+    }
+
+    const grantKey = updated.grantId ?? STANDALONE_GRANT_ID;
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.dashboard }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.draft(grantKey) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.audit(grantKey, slotKey) }),
+    ]);
+    return updated;
+  });
 }
 
 export async function restoreConnectedAttemptVersion(
@@ -1197,39 +1206,41 @@ export async function restoreConnectedAttemptVersion(
   slotKey: string,
   revisionNumber: number
 ): Promise<Attempt> {
-  const current = await api.attempt(attemptId);
-  const version = getAttemptVersion(attemptId) ?? current.version;
-  const restored = await api.post<Attempt>(
-    `/attempts/${encodeURIComponent(attemptId)}/revisions/${revisionNumber}/restore`,
-    { version }
-  );
-  setAttemptVersion(restored.id, restored.version);
+  return enqueueAttemptMutation(attemptId, async () => {
+    const current = await api.attempt(attemptId);
+    const version = getAttemptVersion(attemptId) ?? current.version;
+    const restored = await api.post<Attempt>(
+      `/attempts/${encodeURIComponent(attemptId)}/revisions/${revisionNumber}/restore`,
+      { version }
+    );
+    setAttemptVersion(restored.id, restored.version);
 
-  const [revs, audits] = await Promise.all([
-    api.get<Revision[]>(`/attempts/${encodeURIComponent(attemptId)}/revisions`),
-    api.get<Audit[]>(`/attempts/${encodeURIComponent(attemptId)}/audits`),
-  ]);
-  const refreshedWorkbench = mapBackendAttemptToWorkbench(restored, revs, audits);
-  const nextBundle = mapBackendAttemptToBundle(restored);
-  useWorkspaceStore.setState((prev) => ({
-    workspace: {
-      ...prev.workspace,
-      applications: prev.workspace.applications.map((item) =>
-        item.id === nextBundle.id ? nextBundle : item
-      ),
-    },
-  }));
-  useWorkbenchStore.setState((prev) => ({
-    work: { ...prev.work, [slotKey]: refreshedWorkbench },
-  }));
+    const [revs, audits] = await Promise.all([
+      api.get<Revision[]>(`/attempts/${encodeURIComponent(attemptId)}/revisions`),
+      api.get<Audit[]>(`/attempts/${encodeURIComponent(attemptId)}/audits`),
+    ]);
+    const refreshedWorkbench = mapBackendAttemptToWorkbench(restored, revs, audits);
+    const nextBundle = mapBackendAttemptToBundle(restored);
+    useWorkspaceStore.setState((prev) => ({
+      workspace: {
+        ...prev.workspace,
+        applications: prev.workspace.applications.map((item) =>
+          item.id === nextBundle.id ? nextBundle : item
+        ),
+      },
+    }));
+    useWorkbenchStore.setState((prev) => ({
+      work: { ...prev.work, [slotKey]: refreshedWorkbench },
+    }));
 
-  const grantKey = restored.grantId ?? STANDALONE_GRANT_ID;
-  await Promise.all([
-    queryClient.invalidateQueries({ queryKey: queryKeys.dashboard }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.draft(grantKey) }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.audit(grantKey, slotKey) }),
-  ]);
-  return restored;
+    const grantKey = restored.grantId ?? STANDALONE_GRANT_ID;
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.dashboard }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.draft(grantKey) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.audit(grantKey, slotKey) }),
+    ]);
+    return restored;
+  });
 }
 
 export async function updateConnectedWorkplanTask(

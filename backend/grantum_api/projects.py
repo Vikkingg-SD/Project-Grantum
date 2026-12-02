@@ -681,7 +681,9 @@ def save_project(project_id):
 def save_project_profile_audit(project_id):
     actor = account()
     payload = parse(ProjectAuditPayload)
-    project, role = project_access(project_id, actor, roles={"owner", "editor"}, lock=True)
+    project, role = project_access(
+        project_id, actor, roles={"owner", "editor", "reviewer"}, lock=True
+    )
     require_version(project, payload.version)
     project.profile_audit = payload.model_dump(exclude={"version"})
     membership = g.db.get(Membership, (project.id, actor.id))

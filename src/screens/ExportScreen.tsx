@@ -135,7 +135,12 @@ function ExportSession({ grantId, slotKey }: { grantId: string; slotKey: string 
       const triggered = triggerWebTextDownload(filename, content, mimeType);
       if (canEdit) {
         recordExportDownload(slotKey, localFormat, filename, nickname || 'Founder Lead');
-        if (isApiMode && api && activeApp) {
+        if (
+          isApiMode &&
+          api &&
+          activeApp &&
+          (activeApp.status === 'drafting' || activeApp.status === 'review')
+        ) {
           void syncConnectedAttemptWorkbench(
             api,
             queryClient,

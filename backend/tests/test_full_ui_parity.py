@@ -366,3 +366,42 @@ def test_given_audited_attempt_when_marked_ready_then_export_succeeds(app, ident
     assert draft_bounty.json["status"] == "draft"
     assert draft_bounty.json["linkConfirmed"] is True
     assert draft_bounty.json["priorityTag"] == "#higher-priority"
+
+
+def test_given_project_members_when_auditing_profile_then_reviewer_allowed_and_viewer_forbidden(
+    app, identities
+):
+    owner, collaborator = identities
+    onboarding(app, owner)
+    member = onboarding(app, collaborator)
+    workspace = project(app, owner)
+    team = f"/projects/{workspace['id']}/members"
+
+    viewer_grant = api(app, "POST", team, owner, {"accountId": member["id"], "role": "viewer"})
+    assert viewer_grant.status_code == 200
+    audit_payload = {
+        "version": workspace["version"],
+        "score": 82,
+        "contentSignature": "sig-viewer-test",
+        "auditedAt": "2026-12-02T14:00:00Z",
+        "fields": [
+            {
+                "key": "mission",
+                "label": "Mission",
+                "score": 82,
+                "status": "audited",
+                "note": "Checked by reviewer",
+            }
+        ],
+        "recommendations": ["Add budget breakdown"],
+        "fieldFingerprints": {"mission": "hash-m"},
+    }
+    forbidden = api(app, "POST", f"/projects/{workspace['id']}/audit", collaborator, audit_payload)
+    assert forbidden.status_code == 403
+
+    reviewer_grant = api(app, "POST", team, owner, {"accountId": member["id"], "role": "reviewer"})
+    assert reviewer_grant.status_code == 200
+    allowed = api(app, "POST", f"/projects/{workspace['id']}/audit", collaborator, audit_payload)
+    assert allowed.status_code == 200
+    assert allowed.json["profileAudit"]["score"] == 82
+    assert allowed.json["profileAudit"]["contentSignature"] == "sig-viewer-test"

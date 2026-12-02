@@ -24,7 +24,13 @@ import type {
 import { applicationWorkKey, workSlotKey } from '@/utils/workspace';
 import { connectedApi, type Attempt, type Audit, type ConnectedGrant, type Dashboard } from './api';
 import { grantumAuth } from './firebaseSession';
-import { createRequestUuid, setAttemptVersion, STANDALONE_GRANT_ID } from './serverVersions';
+import {
+  createRequestUuid,
+  enqueueAttemptMutation,
+  getAttemptVersion,
+  setAttemptVersion,
+  STANDALONE_GRANT_ID,
+} from './serverVersions';
 
 function currentClient() {
   return connectedApi(grantumAuth().currentUser ?? undefined);
@@ -197,94 +203,97 @@ export const connectedDataSource: DataSource = {
         'VALIDATION'
       );
     }
-    const api = currentClient();
-    const attempt = await api.attempt(attemptId);
-    const targetName = input.sectionName?.trim() ?? '';
-    let sections = attempt.sections.map((section) => ({ ...section }));
-    let removed = [...(attempt.removedCatalogSections ?? [])];
+    return enqueueAttemptMutation(attemptId, async () => {
+      const api = currentClient();
+      const attempt = await api.attempt(attemptId);
+      const expectedVersion = getAttemptVersion(attemptId) ?? attempt.version;
+      const targetName = input.sectionName?.trim() ?? '';
+      let sections = attempt.sections.map((section) => ({ ...section }));
+      let removed = [...(attempt.removedCatalogSections ?? [])];
 
-    switch (input.action) {
-      case 'markMissing':
-      case 'remove':
-        if (targetName) {
-          sections = sections.map((section) =>
-            section.name.toLowerCase() === targetName.toLowerCase()
-              ? { ...section, text: '' }
-              : section
-          );
-        }
-        break;
-      case 'addRequirement':
-      case 'add':
-        if (
-          targetName &&
-          !sections.some((section) => section.name.toLowerCase() === targetName.toLowerCase())
-        ) {
-          sections.push({
-            id: targetName.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
-            name: targetName,
-            text: '',
-          });
-          removed = removed.filter((item) => item.toLowerCase() !== targetName.toLowerCase());
-        }
-        break;
-      case 'deleteRequirement':
-        if (targetName) {
-          const remaining = sections.filter(
-            (section) => section.name.toLowerCase() !== targetName.toLowerCase()
-          );
-          if (remaining.length === 0) {
-            throw new ApiError(
-              'Keep at least one active section in this draft.',
-              400,
-              'VALIDATION'
+      switch (input.action) {
+        case 'markMissing':
+        case 'remove':
+          if (targetName) {
+            sections = sections.map((section) =>
+              section.name.toLowerCase() === targetName.toLowerCase()
+                ? { ...section, text: '' }
+                : section
             );
           }
-          sections = remaining;
-          if (!removed.some((item) => item.toLowerCase() === targetName.toLowerCase())) {
-            removed.push(targetName);
+          break;
+        case 'addRequirement':
+        case 'add':
+          if (
+            targetName &&
+            !sections.some((section) => section.name.toLowerCase() === targetName.toLowerCase())
+          ) {
+            sections.push({
+              id: targetName.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+              name: targetName,
+              text: '',
+            });
+            removed = removed.filter((item) => item.toLowerCase() !== targetName.toLowerCase());
           }
-        }
-        break;
-      case 'restoreAll':
-      case 'restore':
-        removed = [];
-        break;
-    }
+          break;
+        case 'deleteRequirement':
+          if (targetName) {
+            const remaining = sections.filter(
+              (section) => section.name.toLowerCase() !== targetName.toLowerCase()
+            );
+            if (remaining.length === 0) {
+              throw new ApiError(
+                'Keep at least one active section in this draft.',
+                400,
+                'VALIDATION'
+              );
+            }
+            sections = remaining;
+            if (!removed.some((item) => item.toLowerCase() === targetName.toLowerCase())) {
+              removed.push(targetName);
+            }
+          }
+          break;
+        case 'restoreAll':
+        case 'restore':
+          removed = [];
+          break;
+      }
 
-    const updated = await api.patch<Attempt>('/attempts/' + encodeURIComponent(attemptId), {
-      version: attempt.version,
-      title: attempt.title,
-      sections,
-      budget: attempt.budget,
-      outputs: attempt.outputs,
-      exportNarrative: attempt.exportNarrative,
-      removedCatalogSections: removed,
-      commitSummary: `Section ${input.action}${targetName ? `: ${targetName}` : ''}`,
+      const updated = await api.patch<Attempt>('/attempts/' + encodeURIComponent(attemptId), {
+        version: expectedVersion,
+        title: attempt.title,
+        sections,
+        budget: attempt.budget,
+        outputs: attempt.outputs,
+        exportNarrative: attempt.exportNarrative,
+        removedCatalogSections: removed,
+        commitSummary: `Section ${input.action}${targetName ? `: ${targetName}` : ''}`,
+      });
+      setAttemptVersion(updated.id, updated.version);
+      useWorkbenchStore.getState().update(slotKey, (current) => ({
+        ...current,
+        removedCatalogSections: updated.removedCatalogSections ?? removed,
+        sections: updated.sections.map((section, index) => ({
+          id: section.id ?? `sec-${index + 1}`,
+          title: section.name,
+          text: section.text,
+          evidence: section.evidence ?? '',
+          description: section.description,
+          isCustom: section.isCustom,
+        })),
+      }));
+
+      return {
+        grantId: updated.grantId ?? STANDALONE_GRANT_ID,
+        completedSections: updated.sections
+          .filter((section) => section.text.trim().length > 0)
+          .map((section) => section.name),
+        requiredSections: updated.requirements,
+        confidenceScore: updated.completionPct,
+        updatedAt: updated.updatedAt,
+      };
     });
-    setAttemptVersion(updated.id, updated.version);
-    useWorkbenchStore.getState().update(slotKey, (current) => ({
-      ...current,
-      removedCatalogSections: updated.removedCatalogSections ?? removed,
-      sections: updated.sections.map((section, index) => ({
-        id: section.id ?? `sec-${index + 1}`,
-        title: section.name,
-        text: section.text,
-        evidence: section.evidence ?? '',
-        description: section.description,
-        isCustom: section.isCustom,
-      })),
-    }));
-
-    return {
-      grantId: updated.grantId ?? STANDALONE_GRANT_ID,
-      completedSections: updated.sections
-        .filter((section) => section.text.trim().length > 0)
-        .map((section) => section.name),
-      requiredSections: updated.requirements,
-      confidenceScore: updated.completionPct,
-      updatedAt: updated.updatedAt,
-    };
   },
 
   async runAudit(grantId: string): Promise<AuditScan> {
@@ -296,32 +305,36 @@ export const connectedDataSource: DataSource = {
         'VALIDATION'
       );
     }
-    const api = currentClient();
-    let attempt = await api.attempt(attemptId);
-    const draftBody = useDraftStore.getState().drafts[slotKey]?.exportDocument ?? '';
-    if (
-      draftBody.trim() &&
-      attempt.exportNarrative !== draftBody &&
-      (attempt.status === 'drafting' || attempt.status === 'review')
-    ) {
-      attempt = await api.patch<Attempt>('/attempts/' + encodeURIComponent(attemptId), {
-        version: attempt.version,
-        title: attempt.title,
-        sections: attempt.sections,
-        budget: attempt.budget,
-        outputs: attempt.outputs,
-        exportNarrative: draftBody,
-        commitSummary: 'Save export narrative before audit',
-      });
-      setAttemptVersion(attempt.id, attempt.version);
-    }
-    const created = await api.post<Audit>(
-      '/attempts/' + encodeURIComponent(attemptId) + '/audits',
-      {
-        version: attempt.version,
+    return enqueueAttemptMutation(attemptId, async () => {
+      const api = currentClient();
+      let attempt = await api.attempt(attemptId);
+      let expectedVersion = getAttemptVersion(attemptId) ?? attempt.version;
+      const draftBody = useDraftStore.getState().drafts[slotKey]?.exportDocument ?? '';
+      if (
+        draftBody.trim() &&
+        attempt.exportNarrative !== draftBody &&
+        (attempt.status === 'drafting' || attempt.status === 'review')
+      ) {
+        attempt = await api.patch<Attempt>('/attempts/' + encodeURIComponent(attemptId), {
+          version: expectedVersion,
+          title: attempt.title,
+          sections: attempt.sections,
+          budget: attempt.budget,
+          outputs: attempt.outputs,
+          exportNarrative: draftBody,
+          commitSummary: 'Save export narrative before audit',
+        });
+        setAttemptVersion(attempt.id, attempt.version);
+        expectedVersion = attempt.version;
       }
-    );
-    return mapAuditToScan(created);
+      const created = await api.post<Audit>(
+        '/attempts/' + encodeURIComponent(attemptId) + '/audits',
+        {
+          version: expectedVersion,
+        }
+      );
+      return mapAuditToScan(created);
+    });
   },
 
   async getLatestAuditScan(grantId: string): Promise<AuditScan | null> {
@@ -353,42 +366,46 @@ export const connectedDataSource: DataSource = {
     if (!attemptId) {
       throw new ApiError('Start or select an application before exporting.', 400, 'VALIDATION');
     }
-    const api = currentClient();
-    let attempt = await api.attempt(attemptId);
-    if (
-      (attempt.status === 'drafting' || attempt.status === 'review') &&
-      input.documentBody.trim() &&
-      attempt.exportNarrative !== input.documentBody
-    ) {
-      attempt = await api.patch<Attempt>('/attempts/' + encodeURIComponent(attemptId), {
-        version: attempt.version,
-        title: attempt.title,
-        sections: attempt.sections,
-        budget: attempt.budget,
-        outputs: attempt.outputs,
-        exportNarrative: input.documentBody,
-        commitSummary: 'Save export narrative',
+    return enqueueAttemptMutation(attemptId, async () => {
+      const api = currentClient();
+      let attempt = await api.attempt(attemptId);
+      let expectedVersion = getAttemptVersion(attemptId) ?? attempt.version;
+      if (
+        (attempt.status === 'drafting' || attempt.status === 'review') &&
+        input.documentBody.trim() &&
+        attempt.exportNarrative !== input.documentBody
+      ) {
+        attempt = await api.patch<Attempt>('/attempts/' + encodeURIComponent(attemptId), {
+          version: expectedVersion,
+          title: attempt.title,
+          sections: attempt.sections,
+          budget: attempt.budget,
+          outputs: attempt.outputs,
+          exportNarrative: input.documentBody,
+          commitSummary: 'Save export narrative',
+        });
+        setAttemptVersion(attempt.id, attempt.version);
+        expectedVersion = attempt.version;
+      }
+      const file = await api.post<{
+        name: string;
+        mime: string;
+        base64: string;
+        checksum: string;
+        version: number;
+      }>('/attempts/' + encodeURIComponent(attemptId) + '/export', {
+        version: expectedVersion,
+        format: input.format,
       });
-      setAttemptVersion(attempt.id, attempt.version);
-    }
-    const file = await api.post<{
-      name: string;
-      mime: string;
-      base64: string;
-      checksum: string;
-      version: number;
-    }>('/attempts/' + encodeURIComponent(attemptId) + '/export', {
-      version: attempt.version,
-      format: input.format,
+      const { downloadFile } = await import('./download');
+      await downloadFile(file.name, file.mime, file.base64);
+      const origin = (ENV.API_BASE_URL || 'https://grantum.local').replace(/\/+$/, '');
+      return {
+        success: true,
+        checksum: file.checksum,
+        downloadUrl: `${origin}/api/v1/attempts/${encodeURIComponent(attemptId)}/export`,
+      };
     });
-    const { downloadFile } = await import('./download');
-    await downloadFile(file.name, file.mime, file.base64);
-    const origin = (ENV.API_BASE_URL || 'https://grantum.local').replace(/\/+$/, '');
-    return {
-      success: true,
-      checksum: file.checksum,
-      downloadUrl: `${origin}/api/v1/attempts/${encodeURIComponent(attemptId)}/export`,
-    };
   },
 
   async getAward(grantId: string): Promise<AwardRecord> {

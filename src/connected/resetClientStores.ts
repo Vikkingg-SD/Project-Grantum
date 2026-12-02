@@ -2,6 +2,7 @@ import { ENV } from '@/config/env';
 import { resetConnectedServerVersions } from './serverVersions';
 import { emptyWorkspace } from '@/utils/workspace';
 import { useBudgetStore } from '@/store/useBudgetStore';
+import { useDiscoveryFilterStore } from '@/store/useDiscoveryFilterStore';
 import { useDraftStore } from '@/store/useDraftStore';
 import { useEligibilityPreflightStore } from '@/store/useEligibilityPreflightStore';
 import { useProgressStore } from '@/store/useProgressStore';
@@ -47,6 +48,7 @@ export function resetConnectedClientStores() {
   useProgressStore.setState({ records: {}, hasSaved: false });
   useEligibilityPreflightStore.setState({ records: {}, chatSessions: {} });
   useSourceSuggestionStore.setState({ entries: [], submitting: false });
+  useDiscoveryFilterStore.getState().reset();
   useDraftStore.setState({ drafts: {}, lastGrantId: null });
   resetConnectedServerVersions();
 

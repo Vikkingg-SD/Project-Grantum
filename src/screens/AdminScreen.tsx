@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { View } from 'react-native';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ScreenContainer } from '@/components/templates/ScreenContainer';
 import { AppText } from '@/components/atoms/AppText';
 import { AppButton } from '@/components/atoms/AppButton';
@@ -10,8 +10,13 @@ import { StatusBadge } from '@/components/atoms/StatusBadge';
 import { ExternalSourceLink } from '@/components/molecules/ExternalSourceLink';
 import { formatModerationBadge } from '@/components/organisms/SourceSuggestions';
 import { useGrants } from '@/api/hooks/useGrants';
+import type { Bounty } from '@/connected/api';
 import { useConnectedSession } from '@/connected/ConnectedSessionProvider';
-import { moderateConnectedBounty } from '@/connected/workspaceSync';
+import { setBountyVersion } from '@/connected/serverVersions';
+import {
+  mapBackendBountyToSourceSuggestion,
+  moderateConnectedBounty,
+} from '@/connected/workspaceSync';
 import { useTheme } from '@/hooks/useTheme';
 import {
   hydrateSourceSuggestions,
@@ -30,7 +35,21 @@ export default function AdminScreen() {
   const adminQueue = useWorkspaceStore((state) => state.adminQueue);
   const adminAuditLog = useWorkspaceStore((state) => state.adminAuditLog);
   const resolveAdminQueueItem = useWorkspaceStore((state) => state.resolveAdminQueueItem);
-  const sourceEntries = useSourceSuggestionStore((state) => state.entries);
+  const localSourceEntries = useSourceSuggestionStore((state) => state.entries);
+  const staffBountiesQuery = useQuery({
+    queryKey: ['connected', 'staff-bounties'],
+    queryFn: async () => {
+      if (!api) return [];
+      const rows = await api.get<Bounty[]>('/staff/bounties');
+      for (const bounty of rows) {
+        setBountyVersion(bounty.id, bounty.version);
+      }
+      return rows.map(mapBackendBountyToSourceSuggestion);
+    },
+    enabled: isApiMode && Boolean(api) && Boolean(session?.staff),
+    staleTime: 0,
+  });
+  const sourceEntries = isApiMode ? (staffBountiesQuery.data ?? []) : localSourceEntries;
   const moderateSource = useSourceSuggestionStore((state) => state.moderate);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -75,6 +94,7 @@ export default function AdminScreen() {
       setError('');
       try {
         await moderateConnectedBounty(api, entryId, decision, note);
+        await queryClient.invalidateQueries({ queryKey: ['connected', 'staff-bounties'] });
         setNotice(`Updated "${title}" (${decision}).`);
       } catch (e) {
         setError(e instanceof Error ? e.message : 'Unable to moderate submission.');
@@ -269,7 +289,7 @@ export default function AdminScreen() {
                 isBountyComplete(entry);
               const canModerate =
                 entry.moderationStatus === 'pending-review' ||
-                entry.moderationStatus === 'changes-requested';
+                (!isApiMode && entry.moderationStatus === 'changes-requested');
               return (
                 <View key={entry.id} style={[styles.checkItem, { borderColor: theme.border }]}>
                   <View style={styles.rowBetween}>

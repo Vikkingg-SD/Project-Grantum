@@ -86,6 +86,7 @@ export function ConnectedSessionProvider({ children }: PropsWithChildren) {
           const nextUid = user?.uid ?? null;
           const prevUid = lastUidRef.current;
           if (prevUid !== undefined && prevUid !== nextUid) {
+            void queryClient.cancelQueries();
             queryClient.clear();
             resetConnectedClientStores();
           }
@@ -174,7 +175,7 @@ export function ConnectedSessionProvider({ children }: PropsWithChildren) {
 
   const logout = useCallback(async () => {
     if (!isApiMode) return;
-    await queryClient.cancelQueries({ queryKey: ['connected'] });
+    await queryClient.cancelQueries();
     await signOut(grantumAuth());
     setRegistration(undefined);
     queryClient.clear();

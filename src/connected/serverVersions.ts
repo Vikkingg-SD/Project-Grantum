@@ -3,6 +3,7 @@ export const STANDALONE_GRANT_ID = 'standalone';
 const projectVersions = new Map<string, number>();
 const attemptVersions = new Map<string, number>();
 const bountyVersions = new Map<string, number>();
+const attemptQueues = new Map<string, Promise<void>>();
 
 export function getProjectVersion(projectId: string): number | undefined {
   return projectVersions.get(projectId);
@@ -28,10 +29,27 @@ export function setBountyVersion(bountyId: string, version: number): void {
   bountyVersions.set(bountyId, version);
 }
 
+export function enqueueAttemptMutation<T>(attemptId: string, task: () => Promise<T>): Promise<T> {
+  const prev = attemptQueues.get(attemptId) ?? Promise.resolve();
+  const run = prev.catch(() => undefined).then(task);
+  const tail = run.then(
+    () => undefined,
+    () => undefined
+  );
+  attemptQueues.set(attemptId, tail);
+  void tail.finally(() => {
+    if (attemptQueues.get(attemptId) === tail) {
+      attemptQueues.delete(attemptId);
+    }
+  });
+  return run;
+}
+
 export function resetConnectedServerVersions(): void {
   projectVersions.clear();
   attemptVersions.clear();
   bountyVersions.clear();
+  attemptQueues.clear();
 }
 
 export function createRequestUuid(): string {
