@@ -157,6 +157,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => {
       awardedApplicationIds: next.awardedApplicationIds ?? current.awardedApplicationIds,
       hasUserWorkspaceAction: next.hasUserWorkspaceAction ?? current.hasUserWorkspaceAction,
     };
+    if (!preview) return 'device-saved';
     return persistence.save(merged, (persistenceStatus) => set({ persistenceStatus }));
   };
 

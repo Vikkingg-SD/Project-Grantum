@@ -1,4 +1,5 @@
 import { ENV } from '@/config/env';
+import { resetConnectedServerVersions } from './serverVersions';
 import { emptyWorkspace } from '@/utils/workspace';
 import { useBudgetStore } from '@/store/useBudgetStore';
 import { useDraftStore } from '@/store/useDraftStore';
@@ -47,6 +48,7 @@ export function resetConnectedClientStores() {
   useEligibilityPreflightStore.setState({ records: {}, chatSessions: {} });
   useSourceSuggestionStore.setState({ entries: [], submitting: false });
   useDraftStore.setState({ drafts: {}, lastGrantId: null });
+  resetConnectedServerVersions();
 
   if (typeof window !== 'undefined') {
     try {

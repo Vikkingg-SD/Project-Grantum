@@ -2,8 +2,16 @@ import { useProfileReadiness } from '@/hooks/useProfileReadiness';
 import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useMemo, useState } from 'react';
 import { ScrollView, View, StyleSheet } from 'react-native';
+import { useQueryClient } from '@tanstack/react-query';
 import Bell from 'lucide-react-native/icons/bell';
 import Filter from 'lucide-react-native/icons/funnel';
+import { useConnectedSession } from '@/connected/ConnectedSessionProvider';
+import {
+  createOrSelectConnectedAttempt,
+  persistConnectedPreferences,
+  recordConnectedGrantVisit,
+  toggleConnectedSavedGrant,
+} from '@/connected/workspaceSync';
 import { useAppNavigation } from '@/hooks/useAppNavigation';
 import { useActiveGrantId } from '@/hooks/useActiveGrantId';
 import { useWorkAttempt } from '@/hooks/useWorkAttempt';
@@ -58,11 +66,14 @@ import type { Grant } from '@/types/grant';
 export default function DashboardScreen() {
   const navigation = useAppNavigation();
   const router = useRouter();
+  const queryClient = useQueryClient();
+  const { isApiMode, api, session, firebaseUser, saveSession } = useConnectedSession();
   const profileReadiness = useProfileReadiness();
   const theme = useTheme();
   const [query, setQuery] = useState('');
   const [activityOpen, setActivityOpen] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [actionError, setActionError] = useState('');
   const [focusNowMs, setFocusNowMs] = useState(() => Date.now());
   const grants = useGrants();
   const summary = useDashboardSummary();
@@ -116,6 +127,18 @@ export default function DashboardScreen() {
     (item: WorkspaceNotificationEvent) => {
       setActivityOpen(false);
       acknowledgeNotification(item.id);
+      if (isApiMode && api && session && firebaseUser) {
+        const nextIds = readNotificationIds.includes(item.id)
+          ? readNotificationIds
+          : [...readNotificationIds, item.id];
+        void persistConnectedPreferences(
+          api,
+          session,
+          { readNotificationIds: nextIds },
+          saveSession,
+          firebaseUser.uid
+        ).catch(() => {});
+      }
       if (item.destination === 'my-works') {
         router.push('/my-works');
         return;
@@ -126,7 +149,17 @@ export default function DashboardScreen() {
       }
       router.push('/project-profile');
     },
-    [acknowledgeNotification, navigation, router]
+    [
+      acknowledgeNotification,
+      api,
+      firebaseUser,
+      isApiMode,
+      navigation,
+      readNotificationIds,
+      router,
+      saveSession,
+      session,
+    ]
   );
   useFocusEffect(
     useCallback(() => {
@@ -149,6 +182,30 @@ export default function DashboardScreen() {
 
   const openDraft = useCallback(
     (grantId: string, projectId = activeProjectId) => {
+      setActionError('');
+      if (isApiMode && api && session && firebaseUser) {
+        void createOrSelectConnectedAttempt(
+          api,
+          session,
+          queryClient,
+          saveSession,
+          firebaseUser.uid,
+          {
+            projectId,
+            grantId,
+          }
+        )
+          .then(({ application }) => {
+            setSelectedGrant(null);
+            navigation.navigateTo('drafting', application.grantId, application.id);
+          })
+          .catch((failure: unknown) =>
+            setActionError(
+              failure instanceof Error ? failure.message : 'Unable to start application.'
+            )
+          );
+        return;
+      }
       const attempt =
         activeApplication?.projectId === projectId && activeApplication.grantId === grantId
           ? activeApplication
@@ -157,7 +214,19 @@ export default function DashboardScreen() {
       setSelectedGrant(null);
       navigation.navigateTo('drafting', grantId, attempt.id);
     },
-    [activeApplication, activeProjectId, ensureWorkSlot, navigation, selectActiveApplication]
+    [
+      activeApplication,
+      activeProjectId,
+      api,
+      ensureWorkSlot,
+      firebaseUser,
+      isApiMode,
+      navigation,
+      queryClient,
+      saveSession,
+      selectActiveApplication,
+      session,
+    ]
   );
   const resolvedProject = useMemo(
     () =>
@@ -193,11 +262,40 @@ export default function DashboardScreen() {
 
   const handleSelectGrant = useCallback(
     (grant: Grant, tab: GrantDetailTab = 'overview') => {
-      recordGrantVisit(grant.id, matchScores[grant.id] ?? 0);
+      if (isApiMode && api) {
+        void recordConnectedGrantVisit(
+          api,
+          queryClient,
+          grant.id,
+          matchScores[grant.id] ?? 0
+        ).catch(() => {});
+      } else {
+        recordGrantVisit(grant.id, matchScores[grant.id] ?? 0);
+      }
       setDetailTab(tab);
       setSelectedGrant(grant);
     },
-    [matchScores, recordGrantVisit]
+    [api, isApiMode, matchScores, queryClient, recordGrantVisit]
+  );
+  const handleToggleSave = useCallback(
+    (grant: Grant) => {
+      setActionError('');
+      if (isApiMode && api) {
+        void toggleConnectedSavedGrant(
+          api,
+          queryClient,
+          grant.id,
+          savedGrantIds.includes(grant.id)
+        ).catch((failure: unknown) =>
+          setActionError(
+            failure instanceof Error ? failure.message : 'Unable to update saved state.'
+          )
+        );
+        return;
+      }
+      toggleSavedGrant(grant.id);
+    },
+    [api, isApiMode, queryClient, savedGrantIds, toggleSavedGrant]
   );
   const handleCompareGrant = useCallback(
     (grant: Grant) => handleSelectGrant(grant, 'compare'),
@@ -257,12 +355,18 @@ export default function DashboardScreen() {
   const active = resolvedActiveDraft;
   function resumeChosenApplication() {
     if (!active) return;
-    if (!('applicationId' in active) || typeof active.applicationId !== 'string') {
+    const chosenId =
+      'applicationId' in active && typeof active.applicationId === 'string'
+        ? active.applicationId
+        : 'attemptId' in active && typeof active.attemptId === 'string'
+          ? active.attemptId
+          : undefined;
+    if (!chosenId) {
       openDraft(active.grantId);
       return;
     }
-    selectActiveApplication(active.applicationId);
-    navigation.navigateTo('drafting', active.grantId, active.applicationId);
+    selectActiveApplication(chosenId);
+    navigation.navigateTo('drafting', active.grantId || 'standalone', chosenId);
   }
   const displayName =
     (ENV.DATA_SOURCE === 'api' ? summary.data.greetingName : nickname).trim() ||
@@ -288,6 +392,11 @@ export default function DashboardScreen() {
     <ScreenContainer>
       <View style={styles.content}>
         <DashboardHeader greeting={greetingText} notifications={bellButton} />
+        {actionError ? (
+          <AppText accessibilityRole="alert" color="failureText">
+            {actionError}
+          </AppText>
+        ) : null}
         {active ? (
           <HeroContinueCard
             projectTitle={active.title}
@@ -347,7 +456,7 @@ export default function DashboardScreen() {
           onCompare={handleCompareGrant}
           onApply={applyGrant}
           savedGrantIds={savedGrantIds}
-          onToggleSave={(grant) => toggleSavedGrant(grant.id)}
+          onToggleSave={handleToggleSave}
         />
         <View testID="dashboard-footer" style={[styles.footer, { borderTopColor: theme.border }]}>
           <AppButton
@@ -424,7 +533,7 @@ export default function DashboardScreen() {
           initialTab={detailTab}
           onApply={applyGrant}
           saved={Boolean(selectedGrant && savedGrantIds.includes(selectedGrant.id))}
-          onToggleSave={(grant) => toggleSavedGrant(grant.id)}
+          onToggleSave={handleToggleSave}
           onOpenProfile={() => {
             setSelectedGrant(null);
             router.push('/project-profile');
@@ -436,7 +545,17 @@ export default function DashboardScreen() {
         visible={supportOpen}
         onClose={() => markSupportPromptSeenInSession()}
         onRemindLater={() => {
-          dismissSupportPrompt(new Date().toISOString());
+          const timestamp = new Date().toISOString();
+          dismissSupportPrompt(timestamp);
+          if (isApiMode && api && session && firebaseUser) {
+            void persistConnectedPreferences(
+              api,
+              session,
+              { supportPromptDismissedAt: timestamp },
+              saveSession,
+              firebaseUser.uid
+            ).catch(() => {});
+          }
         }}
       />
     </ScreenContainer>

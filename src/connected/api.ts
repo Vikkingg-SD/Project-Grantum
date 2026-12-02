@@ -132,6 +132,7 @@ export type Project = ProjectInput & {
 };
 export type ProjectRevision = {
   version: number;
+  actorId?: string;
   summary: string;
   name: string;
   description?: string;

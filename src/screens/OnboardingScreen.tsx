@@ -77,7 +77,7 @@ export default function OnboardingScreen() {
       return;
     }
     if (!preview) {
-      router.replace('/connected');
+      router.replace('/dashboard');
       return;
     }
     const grant = grants.data?.[0];

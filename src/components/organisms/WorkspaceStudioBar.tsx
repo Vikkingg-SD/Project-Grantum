@@ -10,7 +10,13 @@ import { useActiveGrantId } from '@/hooks/useActiveGrantId';
 import { useActiveView, VIEW_PATHS } from '@/hooks/useActiveView';
 import { useAppNavigation } from '@/hooks/useAppNavigation';
 import { useWorkAttempt } from '@/hooks/useWorkAttempt';
+import { useQueryClient } from '@tanstack/react-query';
 import { ENV } from '@/config/env';
+import { useConnectedSession } from '@/connected/ConnectedSessionProvider';
+import {
+  createOrSelectConnectedAttempt,
+  persistConnectedPreferences,
+} from '@/connected/workspaceSync';
 import { useEscapeDismiss } from '@/hooks/useEscapeDismiss';
 import { useGrants } from '@/api/hooks/useGrants';
 import { useDraftStore, EMPTY_DRAFT } from '@/store/useDraftStore';
@@ -38,6 +44,9 @@ export function WorkspaceStudioBar({ mode = 'full' }: WorkspaceStudioBarProps) {
   const navigation = useAppNavigation(activeGrantId);
   const activeView = useActiveView();
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [studioError, setStudioError] = useState('');
+  const queryClient = useQueryClient();
+  const { isApiMode, api, session, firebaseUser, saveSession } = useConnectedSession();
   useEscapeDismiss(switcherOpen, () => setSwitcherOpen(false));
 
   const lastGrantId = useDraftStore((state) => state.lastGrantId);
@@ -48,7 +57,7 @@ export function WorkspaceStudioBar({ mode = 'full' }: WorkspaceStudioBarProps) {
     activeGrantId ||
     lastGrantId ||
     workspace.applications.find((app) => app.projectId === defaultProjectId)?.grantId ||
-    '1';
+    (ENV.DATA_SOURCE === 'mock' ? '1' : 'standalone');
   const context = useWorkAttempt(activeGrantId || (attemptId === undefined ? targetGrantId : ''), {
     attemptId,
   });
@@ -135,23 +144,17 @@ export function WorkspaceStudioBar({ mode = 'full' }: WorkspaceStudioBarProps) {
     }>(([grantId, title]) => {
       const attempts = projectApps.filter((app) => app.grantId === grantId);
       if (!attempts.length) return [{ grantId, title, statusLabel: 'new', attemptId: undefined }];
-      return attempts
-        .filter((app, index) => ENV.DATA_SOURCE === 'mock' || index === 0)
-        .map((app) => ({
-          grantId,
-          title:
-            attempts.length > 1
-              ? title + ' · Attempt ' + applicationOrdinal(workspace, app)
-              : title,
-          statusLabel: app.status,
-          attemptId: app.id,
-        }));
+      return attempts.map((app) => ({
+        grantId,
+        title:
+          attempts.length > 1 ? title + ' · Attempt ' + applicationOrdinal(workspace, app) : title,
+        statusLabel: app.status,
+        attemptId: app.id,
+      }));
     });
   }, [activeProjectId, grantsQuery.data, workspace]);
 
-  const handleSelectGrant = (nextGrantId: string, nextAttemptId?: string) => {
-    const nextId =
-      nextAttemptId ?? (canEdit ? ensureWorkSlot(activeProjectId, nextGrantId).id : undefined);
+  const navigateToSelection = (nextGrantId: string, nextId?: string) => {
     if (nextId) selectActiveApplication(nextId);
     setLastGrantId(nextGrantId);
     setSwitcherOpen(false);
@@ -171,13 +174,36 @@ export function WorkspaceStudioBar({ mode = 'full' }: WorkspaceStudioBarProps) {
     );
   };
 
+  const handleSelectGrant = (nextGrantId: string, nextAttemptId?: string) => {
+    setStudioError('');
+    if (!nextAttemptId && isApiMode && api && session && firebaseUser && canEdit) {
+      void createOrSelectConnectedAttempt(
+        api,
+        session,
+        queryClient,
+        saveSession,
+        firebaseUser.uid,
+        {
+          projectId: activeProjectId,
+          grantId: nextGrantId,
+          templateKind: activeProject?.kind,
+        }
+      )
+        .then(({ application: created }) => navigateToSelection(created.grantId, created.id))
+        .catch((failure: unknown) =>
+          setStudioError(
+            failure instanceof Error ? failure.message : 'Unable to switch application.'
+          )
+        );
+      return;
+    }
+    const nextId =
+      nextAttemptId ?? (canEdit ? ensureWorkSlot(activeProjectId, nextGrantId).id : undefined);
+    navigateToSelection(nextGrantId, nextId);
+  };
+
   const canStartAnother = Boolean(
-    ENV.DATA_SOURCE === 'mock' &&
-    canEdit &&
-    activeProject &&
-    !activeProject.archivedAt &&
-    application &&
-    selectedGrantId
+    canEdit && activeProject && !activeProject.archivedAt && application && selectedGrantId
   );
 
   return (
@@ -218,6 +244,11 @@ export function WorkspaceStudioBar({ mode = 'full' }: WorkspaceStudioBarProps) {
           />
         ) : null}
       </View>
+      {studioError ? (
+        <AppText accessibilityRole="alert" color="failureText" variant="caption">
+          {studioError}
+        </AppText>
+      ) : null}
 
       {switcherOpen && (
         <View
@@ -243,9 +274,19 @@ export function WorkspaceStudioBar({ mode = 'full' }: WorkspaceStudioBarProps) {
                   label={proj.name}
                   accessibilityLabel={`Switch project: ${proj.name}`}
                   onPress={() => {
+                    setStudioError('');
                     if (proj.id !== activeProjectId) {
                       if (mode === 'dashboard') {
                         setActiveProject(proj.id);
+                        if (isApiMode && api && session && firebaseUser) {
+                          void persistConnectedPreferences(
+                            api,
+                            session,
+                            { activeProjectId: proj.id },
+                            saveSession,
+                            firebaseUser.uid
+                          ).catch(() => {});
+                        }
                       } else {
                         const contextGrantId =
                           activeGrantId || (pathname === '/form-templates' ? selectedGrantId : '');
@@ -253,28 +294,64 @@ export function WorkspaceStudioBar({ mode = 'full' }: WorkspaceStudioBarProps) {
                           (app) => app.projectId === proj.id && app.grantId === contextGrantId
                         );
                         const nextRole = projectRoles[proj.id] ?? 'owner';
-                        const next =
-                          existing ??
-                          (contextGrantId && canRolePerform(nextRole, 'edit')
-                            ? ensureWorkSlot(proj.id, contextGrantId)
-                            : undefined);
-                        setActiveProject(proj.id);
-                        if (pathname === '/form-templates') {
-                          if (next || attemptId !== undefined) {
+                        const navigateAfterProjectSwitch = (nextAppId?: string) => {
+                          setActiveProject(proj.id);
+                          if (pathname === '/form-templates') {
+                            if (nextAppId || attemptId !== undefined) {
+                              router.push({
+                                pathname: '/form-templates',
+                                params: nextAppId ? { attemptId: nextAppId } : {},
+                              });
+                            }
+                          } else if (
+                            activeView &&
+                            contextGrantId &&
+                            (nextAppId || attemptId !== undefined)
+                          ) {
                             router.push({
-                              pathname: '/form-templates',
-                              params: next ? { attemptId: next.id } : {},
-                            });
+                              pathname: '/grants/[grantID]/' + VIEW_PATHS[activeView],
+                              params: { grantID: contextGrantId, attemptId: nextAppId },
+                            } as Href);
                           }
-                        } else if (
-                          activeView &&
+                        };
+                        if (
+                          !existing &&
                           contextGrantId &&
-                          (next || attemptId !== undefined)
+                          canRolePerform(nextRole, 'edit') &&
+                          isApiMode &&
+                          api &&
+                          session &&
+                          firebaseUser
                         ) {
-                          router.push({
-                            pathname: '/grants/[grantID]/' + VIEW_PATHS[activeView],
-                            params: { grantID: contextGrantId, attemptId: next?.id },
-                          } as Href);
+                          void createOrSelectConnectedAttempt(
+                            api,
+                            session,
+                            queryClient,
+                            saveSession,
+                            firebaseUser.uid,
+                            {
+                              projectId: proj.id,
+                              grantId: contextGrantId,
+                              templateKind: proj.kind,
+                            }
+                          )
+                            .then(({ application: created }) =>
+                              navigateAfterProjectSwitch(created.id)
+                            )
+                            .catch((failure: unknown) =>
+                              setStudioError(
+                                failure instanceof Error
+                                  ? failure.message
+                                  : 'Unable to create application for project.'
+                              )
+                            );
+                        } else {
+                          const next =
+                            existing ??
+                            (contextGrantId && canRolePerform(nextRole, 'edit')
+                              ? ensureWorkSlot(proj.id, contextGrantId)
+                              : undefined);
+                          navigateAfterProjectSwitch(next?.id);
                         }
                       }
                     }
@@ -297,6 +374,33 @@ export function WorkspaceStudioBar({ mode = 'full' }: WorkspaceStudioBarProps) {
                     variant="outline"
                     label="Start another attempt"
                     onPress={() => {
+                      setStudioError('');
+                      if (isApiMode && api && session && firebaseUser) {
+                        void createOrSelectConnectedAttempt(
+                          api,
+                          session,
+                          queryClient,
+                          saveSession,
+                          firebaseUser.uid,
+                          {
+                            projectId: activeProjectId,
+                            grantId: selectedGrantId,
+                            templateKind: activeProject?.kind,
+                            forceNew: true,
+                          }
+                        )
+                          .then(({ application: created }) =>
+                            handleSelectGrant(created.grantId, created.id)
+                          )
+                          .catch((failure: unknown) =>
+                            setStudioError(
+                              failure instanceof Error
+                                ? failure.message
+                                : 'Unable to start another attempt.'
+                            )
+                          );
+                        return;
+                      }
                       const next = createWorkAttempt(activeProjectId, selectedGrantId);
                       handleSelectGrant(next.grantId, next.id);
                     }}

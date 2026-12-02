@@ -1,6 +1,16 @@
 import React, { useMemo, useState } from 'react';
 import { View } from 'react-native';
 import { useRouter } from 'expo-router';
+import { useQueryClient } from '@tanstack/react-query';
+import { useConnectedSession } from '@/connected/ConnectedSessionProvider';
+import {
+  createOrSelectConnectedAttempt,
+  parseProjectRevisionVersion,
+  persistConnectedPreferences,
+  syncConnectedAttemptProfile,
+  transitionConnectedAttemptStatus,
+} from '@/connected/workspaceSync';
+import { STANDALONE_GRANT_ID } from '@/connected/serverVersions';
 import { ScreenContainer } from '@/components/templates/ScreenContainer';
 import { AppText } from '@/components/atoms/AppText';
 import { AppButton } from '@/components/atoms/AppButton';
@@ -30,6 +40,8 @@ export default function MyWorksScreen() {
   const theme = useTheme();
   const { desktop } = useLayoutMetrics();
   const router = useRouter();
+  const queryClient = useQueryClient();
+  const { isApiMode, api, session, firebaseUser, saveSession } = useConnectedSession();
   const grantsQuery = useGrants();
   const grants = useMemo(() => grantsQuery.data ?? [], [grantsQuery.data]);
   const onOpenGrantDraft = (grantId: string, attemptId: string) => {
@@ -55,6 +67,7 @@ export default function MyWorksScreen() {
   const [filter, setFilter] = useState<'all' | 'active' | 'sync-needed' | 'archived'>('all');
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   const visibleProjects = useMemo(
     () =>
@@ -182,6 +195,15 @@ export default function MyWorksScreen() {
                       onPress={() => {
                         setActiveProject(proj.id);
                         setNotice(`Active Project Profile set to "${proj.name}".`);
+                        if (isApiMode && api && session && firebaseUser) {
+                          void persistConnectedPreferences(
+                            api,
+                            session,
+                            { activeProjectId: proj.id },
+                            saveSession,
+                            firebaseUser.uid
+                          ).catch(() => {});
+                        }
                       }}
                     />
                     {grants[0] && !proj.archivedAt && (
@@ -189,10 +211,67 @@ export default function MyWorksScreen() {
                         size="sm"
                         variant="outline"
                         label={`Open ${grants[0].title}`}
+                        disabled={Boolean(busyId)}
                         onPress={() => {
+                          if (isApiMode && api && session && firebaseUser) {
+                            setBusyId(proj.id);
+                            setError('');
+                            void createOrSelectConnectedAttempt(
+                              api,
+                              session,
+                              queryClient,
+                              saveSession,
+                              firebaseUser.uid,
+                              { projectId: proj.id, grantId: grants[0].id, templateKind: proj.kind }
+                            )
+                              .then(({ application }) => {
+                                setActiveProject(proj.id);
+                                onOpenGrantDraft(application.grantId, application.id);
+                              })
+                              .catch((e: unknown) =>
+                                setError(e instanceof Error ? e.message : 'Unable to open draft')
+                              )
+                              .finally(() => setBusyId(null));
+                            return;
+                          }
                           const slot = ensureWorkSlot(proj.id, grants[0].id);
                           setActiveProject(proj.id);
                           onOpenGrantDraft(slot.grantId, slot.id);
+                        }}
+                      />
+                    )}
+                    {isApiMode && !proj.archivedAt && (
+                      <AppButton
+                        size="sm"
+                        variant="outline"
+                        label="Start standalone draft"
+                        disabled={Boolean(busyId)}
+                        onPress={() => {
+                          if (!api || !session || !firebaseUser) return;
+                          setBusyId(proj.id);
+                          setError('');
+                          void createOrSelectConnectedAttempt(
+                            api,
+                            session,
+                            queryClient,
+                            saveSession,
+                            firebaseUser.uid,
+                            {
+                              projectId: proj.id,
+                              grantId: STANDALONE_GRANT_ID,
+                              templateKind: proj.kind,
+                            }
+                          )
+                            .then(({ application }) => {
+                              setActiveProject(proj.id);
+                              onOpenGrantDraft(application.grantId, application.id);
+                            })
+                            .catch((e: unknown) =>
+                              setError(
+                                e instanceof Error ? e.message : 'Unable to start standalone draft'
+                              )
+                            )
+                            .finally(() => setBusyId(null));
                         }}
                       />
                     )}
@@ -231,7 +310,11 @@ export default function MyWorksScreen() {
                 <View key={app.id} style={[styles.checkItem, { borderColor: theme.border }]}>
                   <View style={styles.rowBetween}>
                     <AppText variant="body">
-                      {proj?.name ?? app.projectId} → {grant?.title ?? 'Opportunity ' + app.grantId}
+                      {proj?.name ?? app.projectId} →{' '}
+                      {grant?.title ??
+                        (app.grantId === STANDALONE_GRANT_ID
+                          ? 'Standalone preparation draft'
+                          : 'Opportunity ' + app.grantId)}
                       {hasMultipleAttempts ? ' · Attempt ' + attemptNumber : ''}
                     </AppText>
                     <StatusBadge
@@ -277,6 +360,28 @@ export default function MyWorksScreen() {
                           app.status === 'submitted' || app.status === 'archived' || !canEditSlot
                         }
                         onPress={() => {
+                          if (isApiMode && api) {
+                            const targetVer =
+                              parseProjectRevisionVersion(proj?.currentRevisionId) ?? 1;
+                            setBusyId(app.id);
+                            setError('');
+                            void syncConnectedAttemptProfile(api, queryClient, app.id, targetVer)
+                              .then(() => {
+                                recordActivity(applicationWorkKey(workspace, app), {
+                                  actor: nickname || 'Founder Lead',
+                                  agent: 'system',
+                                  message: `Pulled latest profile update (${proj?.currentRevisionId}) from My Works`,
+                                });
+                                setNotice(
+                                  `Synced "${proj?.name ?? app.projectId}" to the latest project profile.`
+                                );
+                              })
+                              .catch((e: unknown) =>
+                                setError(e instanceof Error ? e.message : 'Unable to sync profile')
+                              )
+                              .finally(() => setBusyId(null));
+                            return;
+                          }
                           try {
                             pullWorkSlotProfile(app.id);
                             recordActivity(applicationWorkKey(workspace, app), {
@@ -337,6 +442,35 @@ export default function MyWorksScreen() {
                               )
                             }
                             onPress={() => {
+                              if (isApiMode && api) {
+                                setBusyId(app.id);
+                                setError('');
+                                void transitionConnectedAttemptStatus(
+                                  api,
+                                  queryClient,
+                                  app.id,
+                                  'ready'
+                                )
+                                  .then(() => {
+                                    recordActivity(applicationWorkKey(workspace, app), {
+                                      actor: nickname || 'Founder Lead',
+                                      agent: 'system',
+                                      message: 'Marked application READY from My Works',
+                                    });
+                                    setNotice(
+                                      `Marked "${proj?.name ?? app.projectId}" READY. ${FINISH_REVERSIBILITY_NOTE}`
+                                    );
+                                  })
+                                  .catch((e: unknown) =>
+                                    setError(
+                                      e instanceof Error
+                                        ? e.message
+                                        : 'Unable to finish application'
+                                    )
+                                  )
+                                  .finally(() => setBusyId(null));
+                                return;
+                              }
                               try {
                                 setWorkSlotReviewStatus(app.id, 'ready');
                                 recordActivity(applicationWorkKey(workspace, app), {
@@ -366,6 +500,36 @@ export default function MyWorksScreen() {
                               !canRolePerform(projectRoles[app.projectId] ?? 'owner', 'edit')
                             }
                             onPress={() => {
+                              if (isApiMode && api) {
+                                setBusyId(app.id);
+                                setError('');
+                                void transitionConnectedAttemptStatus(
+                                  api,
+                                  queryClient,
+                                  app.id,
+                                  'drafting'
+                                )
+                                  .then(() => {
+                                    recordActivity(applicationWorkKey(workspace, app), {
+                                      actor: nickname || 'Founder Lead',
+                                      agent: 'system',
+                                      status: 'running',
+                                      message: 'Reopened application to DRAFTING from My Works',
+                                    });
+                                    setNotice(
+                                      `Reopened "${proj?.name ?? app.projectId}" to DRAFTING for further editing.`
+                                    );
+                                  })
+                                  .catch((e: unknown) =>
+                                    setError(
+                                      e instanceof Error
+                                        ? e.message
+                                        : 'Unable to reopen application'
+                                    )
+                                  )
+                                  .finally(() => setBusyId(null));
+                                return;
+                              }
                               try {
                                 setWorkSlotReviewStatus(app.id, 'drafting');
                                 recordActivity(applicationWorkKey(workspace, app), {

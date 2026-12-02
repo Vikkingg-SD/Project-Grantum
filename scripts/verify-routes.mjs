@@ -14,12 +14,12 @@ const require = createRequire(path.join(root, 'package.json'));
 const runtimePolicy = require('./scripts/runtime-policy.cjs');
 const runtime = runtimePolicy.loadPolicy();
 const leaves = [
-  ['dashboard', 'Dashboard', 'Dashboard'],
-  ['discovery-studio', 'Discovery', 'Discovery'],
-  ['drafting', 'Drafting', 'Application', 'Drafting'],
-  ['audit-studio', 'Audit', 'Application', 'Audit'],
-  ['export-humanizer', 'Export', 'Application', 'Export'],
-  ['progress-tracking', 'ProgressTracking', 'Application', 'Progress Tracking'],
+  ['dashboard', 'Dashboard'],
+  ['discovery-studio', 'Discovery'],
+  ['drafting', 'Drafting'],
+  ['audit-studio', 'Audit'],
+  ['export-humanizer', 'Export'],
+  ['progress-tracking', 'ProgressTracking'],
 ];
 let passed = 0;
 const check = async (name, action) => {
@@ -29,32 +29,27 @@ const check = async (name, action) => {
 };
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
 
-function checkScreenRoute(file, screen, view, section) {
+function checkScreenRoute(file, screen) {
   const source = read(file);
   assert.ok(source.includes(`import ${screen}Screen from '@/screens/${screen}Screen';`));
-  assert.ok(source.includes(`export default withConnectedRoute(${screen}Screen,`));
-  assert.ok(source.includes(`view: '${view}'`));
-  if (section) assert.ok(source.includes(`section: '${section}'`));
+  assert.ok(source.includes(`export default ${screen}Screen;`));
+  assert.ok(!source.includes('withConnectedRoute'));
 }
 
-await check(
-  'six grant routes name their connected destination and keep their preview screens',
-  () => {
-    assert.equal(fs.existsSync(path.join(root, 'app/(tabs)')), false);
-    for (const [leaf, screen, view, section] of leaves) {
-      checkScreenRoute(`app/grants/[grantID]/${leaf}.tsx`, screen, view, section);
-    }
-    assert.match(
-      read('app/grants/[grantID]/post-award-tracker.tsx'),
-      /section: 'Progress Tracking'/
-    );
-    assert.match(read('app/index.tsx'), /<Redirect href="\/onboarding" \/>/);
-    assert.doesNotMatch(read('app/onboarding.tsx'), /Redirect/);
-    assert.match(read('app/grants/[grantID]/index.tsx'), /Redirect/);
-    assert.match(read('app/dashboard.tsx'), /useGrants/);
-    assert.match(read('src/screens/NotFoundScreen.tsx'), /router.replace\('\/dashboard'\)/);
+await check('six grant routes render unified restored screens without withConnectedRoute', () => {
+  assert.equal(fs.existsSync(path.join(root, 'app/(tabs)')), false);
+  for (const [leaf, screen] of leaves) {
+    checkScreenRoute(`app/grants/[grantID]/${leaf}.tsx`, screen);
   }
-);
+  const postAward = read('app/grants/[grantID]/post-award-tracker.tsx');
+  assert.match(postAward, /progress-tracking/);
+  assert.ok(!postAward.includes('withConnectedRoute'));
+  assert.match(read('app/index.tsx'), /<Redirect href="\/onboarding" \/>/);
+  assert.doesNotMatch(read('app/onboarding.tsx'), /Redirect/);
+  assert.match(read('app/grants/[grantID]/index.tsx'), /Redirect/);
+  assert.match(read('app/dashboard.tsx'), /useGrants/);
+  assert.match(read('src/screens/NotFoundScreen.tsx'), /router.replace\('\/dashboard'\)/);
+});
 await check('grant identity and history have a single route owner', () => {
   assert.doesNotMatch(read('src/config/constants.ts'), /HISTORY_CAP/);
   for (const name of ['Drafting', 'Audit', 'Export', 'ProgressTracking']) {
@@ -63,17 +58,17 @@ await check('grant identity and history have a single route owner', () => {
   assert.match(read('src/hooks/useActiveGrantId.ts'), /useLocalSearchParams/);
 });
 
-await check('workspace workflows have independent page routes', () => {
-  for (const [leaf, screen, view, section] of [
-    ['form-templates', 'FormTemplates', 'Application', 'Form Templates'],
-    ['my-works', 'MyWorks', 'My Works'],
-    ['project-profile', 'ProjectProfile', 'Project Profile'],
-    ['discover', 'Discovery', 'Discovery'],
-    ['settings', 'PersonalSettings', 'Settings'],
-    ['admin', 'Admin', 'Staff'],
-    ['affiliate-campaign', 'AffiliateCampaign', 'Affiliate'],
+await check('workspace workflows have independent unified page routes', () => {
+  for (const [leaf, screen] of [
+    ['form-templates', 'FormTemplates'],
+    ['my-works', 'MyWorks'],
+    ['project-profile', 'ProjectProfile'],
+    ['discover', 'Discovery'],
+    ['settings', 'PersonalSettings'],
+    ['admin', 'Admin'],
+    ['affiliate-campaign', 'AffiliateCampaign'],
   ]) {
-    checkScreenRoute(`app/(workspace)/${leaf}.tsx`, screen, view, section);
+    checkScreenRoute(`app/(workspace)/${leaf}.tsx`, screen);
   }
   assert.doesNotMatch(
     read('src/components/organisms/WorkspaceStudioBar.tsx'),

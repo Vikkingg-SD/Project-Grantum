@@ -87,6 +87,7 @@ export interface DashboardSummary {
   pipeline: FunnelStage[];
   profileCompletionPct: number;
   activeDraft: {
+    attemptId?: string;
     grantId: string;
     title: string;
     completionPct: number;
@@ -97,6 +98,10 @@ export interface GrantSearchParams {
   q?: string;
   region?: string[];
   category?: string[];
+  stage?: string[];
+  participation?: string[];
+  teamSize?: string[];
+  savedOnly?: boolean;
 }
 
 export interface AuthMe {

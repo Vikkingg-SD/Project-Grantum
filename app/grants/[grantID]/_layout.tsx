@@ -1,6 +1,5 @@
 import React, { useEffect } from 'react';
 import {
-  Slot,
   Stack,
   useGlobalSearchParams,
   usePathname,
@@ -8,7 +7,8 @@ import {
   useUnstableGlobalHref,
 } from 'expo-router';
 import { View } from 'react-native';
-import { ENV } from '@/config/env';
+import { ConnectedSessionGate } from '@/connected/ConnectedSessionGate';
+import { ConnectedWorkspaceSync } from '@/connected/ConnectedWorkspaceSync';
 import { useQueryClient } from '@tanstack/react-query';
 import { useActiveGrantId } from '@/hooks/useActiveGrantId';
 import { useWorkAttempt } from '@/hooks/useWorkAttempt';
@@ -33,8 +33,13 @@ export { AppErrorBoundary as ErrorBoundary } from '@/components/templates/AppErr
 export const unstable_settings = { screenErrorBoundary: AppScreenErrorBoundary };
 
 export default function GrantLayout() {
-  if (ENV.DATA_SOURCE === 'api') return <Slot />;
-  return <PreviewGrantLayout />;
+  return (
+    <ConnectedSessionGate>
+      <ConnectedWorkspaceSync>
+        <PreviewGrantLayout />
+      </ConnectedWorkspaceSync>
+    </ConnectedSessionGate>
+  );
 }
 
 function PreviewGrantLayout() {
@@ -62,16 +67,21 @@ function PreviewGrantLayout() {
   const navigation = useAppNavigation(grantID);
   const { markInvalidPath } = useWorkspaceNavigation();
   const setLastGrantId = useDraftStore((state) => state.setLastGrantId);
-  const isLoading = Boolean(grantID) && grant.isPending;
+  const isStandalone = grantID === 'standalone';
+  const isLoading = !isStandalone && Boolean(grantID) && grant.isPending;
   const isUnavailable =
-    attemptUnavailable || !grantID || grant.isError || (!grant.isPending && !grant.data);
+    attemptUnavailable ||
+    !grantID ||
+    (!isStandalone && (grant.isError || (!grant.isPending && !grant.data)));
   const cachedCatalog = queryClient.getQueryData<Grant[]>(queryKeys.grants());
   const confirmedByCatalog = Boolean(grantID && cachedCatalog?.some((item) => item.id === grantID));
 
   // Remember only confirmed grants (detail resolved or already validated in the loaded catalog)
   // so invalid or 404 grant URLs can never poison lastLifecycle or un-blacklist invalidPaths.
   const confirmedGrantId =
-    !attemptUnavailable && grantID && !grant.isError && (Boolean(grant.data) || confirmedByCatalog)
+    !attemptUnavailable &&
+    grantID &&
+    (isStandalone || (!grant.isError && (Boolean(grant.data) || confirmedByCatalog)))
       ? grantID
       : '';
   useRememberLifecycle(confirmedGrantId);

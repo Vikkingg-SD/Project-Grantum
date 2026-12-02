@@ -2,6 +2,13 @@ import { SourceSuggestions } from '@/components/organisms/SourceSuggestions';
 import { useRouter } from 'expo-router';
 import React, { useCallback, useMemo, useState } from 'react';
 import { View, StyleSheet } from 'react-native';
+import { useQueryClient } from '@tanstack/react-query';
+import { useConnectedSession } from '@/connected/ConnectedSessionProvider';
+import {
+  createOrSelectConnectedAttempt,
+  recordConnectedGrantVisit,
+  toggleConnectedSavedGrant,
+} from '@/connected/workspaceSync';
 import { useAppNavigation } from '@/hooks/useAppNavigation';
 import { useActiveGrantId } from '@/hooks/useActiveGrantId';
 import { useWorkAttempt } from '@/hooks/useWorkAttempt';
@@ -47,10 +54,13 @@ const TEAM_SIZE_OPTIONS = ['1-3', '4-10', '11+'];
 export default function DiscoveryScreen() {
   const navigation = useAppNavigation();
   const router = useRouter();
+  const queryClient = useQueryClient();
+  const { isApiMode, api, session, firebaseUser, saveSession } = useConnectedSession();
   const { mobile } = useLayoutMetrics();
   const wide = !mobile;
   const theme = useTheme();
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [actionError, setActionError] = useState('');
   useEscapeDismiss(!wide && filtersOpen, () => setFiltersOpen(false));
 
   const query = useDiscoveryFilterStore((state) => state.query);
@@ -82,7 +92,19 @@ export default function DiscoveryScreen() {
 
   const [selectedGrant, setSelectedGrant] = useState<Grant | null>(null);
   const [detailTab, setDetailTab] = useState<GrantDetailTab>('overview');
-  const grants = useGrants({ q: query, region: regions, category: categories });
+  const grants = useGrants(
+    ENV.DATA_SOURCE === 'api'
+      ? {
+          q: query,
+          region: regions,
+          category: categories,
+          stage: stages,
+          participation: participations,
+          teamSize: teamSizes,
+          savedOnly,
+        }
+      : { q: query, region: regions, category: categories }
+  );
   const visibleGrants = useMemo(
     () =>
       filterGrants(grants.data ?? [], {
@@ -229,6 +251,30 @@ export default function DiscoveryScreen() {
 
   const openDraftById = useCallback(
     (grantId: string, projectId = activeProjectId) => {
+      setActionError('');
+      if (isApiMode && api && session && firebaseUser) {
+        void createOrSelectConnectedAttempt(
+          api,
+          session,
+          queryClient,
+          saveSession,
+          firebaseUser.uid,
+          {
+            projectId,
+            grantId,
+          }
+        )
+          .then(({ application }) => {
+            setSelectedGrant(null);
+            navigation.navigateTo('drafting', application.grantId, application.id);
+          })
+          .catch((failure: unknown) =>
+            setActionError(
+              failure instanceof Error ? failure.message : 'Unable to start application.'
+            )
+          );
+        return;
+      }
       const attempt =
         activeApplication?.projectId === projectId && activeApplication.grantId === grantId
           ? activeApplication
@@ -237,15 +283,56 @@ export default function DiscoveryScreen() {
       setSelectedGrant(null);
       navigation.navigateTo('drafting', grantId, attempt.id);
     },
-    [activeApplication, activeProjectId, ensureWorkSlot, navigation, selectActiveApplication]
+    [
+      activeApplication,
+      activeProjectId,
+      api,
+      ensureWorkSlot,
+      firebaseUser,
+      isApiMode,
+      navigation,
+      queryClient,
+      saveSession,
+      selectActiveApplication,
+      session,
+    ]
   );
   const handleSelectGrant = useCallback(
     (grant: Grant, tab: GrantDetailTab = 'overview') => {
-      recordGrantVisit(grant.id, matchScores[grant.id] ?? 0);
+      if (isApiMode && api) {
+        void recordConnectedGrantVisit(
+          api,
+          queryClient,
+          grant.id,
+          matchScores[grant.id] ?? 0
+        ).catch(() => {});
+      } else {
+        recordGrantVisit(grant.id, matchScores[grant.id] ?? 0);
+      }
       setDetailTab(tab);
       setSelectedGrant(grant);
     },
-    [matchScores, recordGrantVisit]
+    [api, isApiMode, matchScores, queryClient, recordGrantVisit]
+  );
+  const handleToggleSave = useCallback(
+    (grant: Grant) => {
+      setActionError('');
+      if (isApiMode && api) {
+        void toggleConnectedSavedGrant(
+          api,
+          queryClient,
+          grant.id,
+          savedGrantIds.includes(grant.id)
+        ).catch((failure: unknown) =>
+          setActionError(
+            failure instanceof Error ? failure.message : 'Unable to update saved state.'
+          )
+        );
+        return;
+      }
+      toggleSavedGrant(grant.id);
+    },
+    [api, isApiMode, queryClient, savedGrantIds, toggleSavedGrant]
   );
   const handleCompareGrant = useCallback(
     (grant: Grant) => handleSelectGrant(grant, 'compare'),
@@ -282,15 +369,18 @@ export default function DiscoveryScreen() {
               label={`${activeDraft.title} · ${activeDraft.completionPct}% done`}
               actionLabel="Continue chosen application"
               onPress={() => {
-                if (
-                  !('applicationId' in activeDraft) ||
-                  typeof activeDraft.applicationId !== 'string'
-                ) {
+                const chosenId =
+                  'applicationId' in activeDraft && typeof activeDraft.applicationId === 'string'
+                    ? activeDraft.applicationId
+                    : 'attemptId' in activeDraft && typeof activeDraft.attemptId === 'string'
+                      ? activeDraft.attemptId
+                      : undefined;
+                if (!chosenId) {
                   openDraftById(activeDraft.grantId);
                   return;
                 }
-                selectActiveApplication(activeDraft.applicationId);
-                navigation.navigateTo('drafting', activeDraft.grantId, activeDraft.applicationId);
+                selectActiveApplication(chosenId);
+                navigation.navigateTo('drafting', activeDraft.grantId || 'standalone', chosenId);
               }}
               style={styles.centerBadge}
               variant={matchTier(activeDraft.completionPct)}
@@ -298,6 +388,11 @@ export default function DiscoveryScreen() {
           ) : null}
         </View>
         <WorkspaceStudioBar mode="dashboard" />
+        {actionError ? (
+          <AppText accessibilityRole="alert" color="failureText">
+            {actionError}
+          </AppText>
+        ) : null}
         <View style={styles.searchRow}>
           {!wide ? (
             <IconButton
@@ -435,7 +530,7 @@ export default function DiscoveryScreen() {
                 onApply={openDraft}
                 activeFilters={activeFilters}
                 savedGrantIds={savedGrantIds}
-                onToggleSave={(grant) => toggleSavedGrant(grant.id)}
+                onToggleSave={handleToggleSave}
               />
             )}
           </View>
@@ -451,7 +546,7 @@ export default function DiscoveryScreen() {
           initialTab={detailTab}
           onApply={openDraft}
           saved={Boolean(selectedGrant && savedGrantIds.includes(selectedGrant.id))}
-          onToggleSave={(grant) => toggleSavedGrant(grant.id)}
+          onToggleSave={handleToggleSave}
           onOpenProfile={() => {
             setSelectedGrant(null);
             router.push('/project-profile');

@@ -5,10 +5,18 @@ import { useGrants } from '@/api/hooks/useGrants';
 import { ScreenContainer } from '@/components/templates/ScreenContainer';
 import { EmptyStateLayout } from '@/components/templates/EmptyStateLayout';
 import { ROUTE_COPY } from '@/config/copy';
+import { ConnectedSessionGate } from '@/connected/ConnectedSessionGate';
+import { ConnectedWorkspaceSync } from '@/connected/ConnectedWorkspaceSync';
 
-// Recovery links have no grant context; choose only from the queried catalog.
+// Recovery links have no grant context; choose only from the queried catalog, or fall back to standalone in API mode.
 export default function DashboardEntryRoute() {
-  return ENV.DATA_SOURCE === 'api' ? <Redirect href="/connected" /> : <PreviewDashboardEntry />;
+  return (
+    <ConnectedSessionGate>
+      <ConnectedWorkspaceSync>
+        <PreviewDashboardEntry />
+      </ConnectedWorkspaceSync>
+    </ConnectedSessionGate>
+  );
 }
 
 function PreviewDashboardEntry() {
@@ -17,6 +25,13 @@ function PreviewDashboardEntry() {
   if (grant) {
     return (
       <Redirect href={{ pathname: '/grants/[grantID]/dashboard', params: { grantID: grant.id } }} />
+    );
+  }
+  if (ENV.DATA_SOURCE === 'api' && !grants.isPending && !grants.isError) {
+    return (
+      <Redirect
+        href={{ pathname: '/grants/[grantID]/dashboard', params: { grantID: 'standalone' } }}
+      />
     );
   }
   return (
