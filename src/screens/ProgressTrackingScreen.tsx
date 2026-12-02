@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { View, StyleSheet } from 'react-native';
+import { useConnectedSession } from '@/connected/ConnectedSessionProvider';
+import { updateConnectedWorkplanTask } from '@/connected/workspaceSync';
 import { ScreenContainer } from '@/components/templates/ScreenContainer';
 import { EmptyStateLayout } from '@/components/templates/EmptyStateLayout';
 import { AppText } from '@/components/atoms/AppText';
@@ -45,8 +47,18 @@ export default function ProgressTrackingScreen() {
   return <ProgressTrackingSession key={slotKey} grantId={grantId} slotKey={slotKey} />;
 }
 
+function mapWorkplanTaskKey(
+  taskId: string
+): 'sections' | 'audit' | 'budget' | 'export' | 'submission' {
+  if (taskId === 'sections' || taskId === 'audit' || taskId === 'budget' || taskId === 'export') {
+    return taskId;
+  }
+  return 'submission';
+}
+
 function ProgressTrackingSession({ grantId, slotKey }: { grantId: string; slotKey: string }) {
   const theme = useTheme();
+  const { isApiMode, api } = useConnectedSession();
   const { mobile } = useLayoutMetrics();
   const navigation = useAppNavigation();
   const [tab, setTab] = useState<'Notifications' | 'Details' | 'Recommendations'>('Details');
@@ -201,6 +213,31 @@ function ProgressTrackingSession({ grantId, slotKey }: { grantId: string; slotKe
   };
 
   const handleVerifyTask = (task: DerivedWorkplanItem) => {
+    if (isApiMode && api && activeApp) {
+      setErrorMsg('');
+      setNotice('');
+      void updateConnectedWorkplanTask(
+        api,
+        activeApp.id,
+        slotKey,
+        mapWorkplanTaskKey(task.id),
+        'verified'
+      )
+        .then(() => {
+          verifyTask(slotKey, {
+            taskId: task.id,
+            taskTitle: task.title,
+            autoCompletionPct: task.autoCompletionPct,
+            actor: nickname || 'Founder Lead',
+            role: effectiveRole,
+          });
+          setNotice(`Verified confirmation for "${task.title}".`);
+        })
+        .catch((e: unknown) =>
+          setErrorMsg(e instanceof Error ? e.message : 'Unable to verify workplan item.')
+        );
+      return;
+    }
     try {
       verifyTask(slotKey, {
         taskId: task.id,
@@ -218,6 +255,31 @@ function ProgressTrackingSession({ grantId, slotKey }: { grantId: string; slotKe
   };
 
   const handleMarkDone = (task: DerivedWorkplanItem) => {
+    if (isApiMode && api && activeApp) {
+      setErrorMsg('');
+      setNotice('');
+      void updateConnectedWorkplanTask(
+        api,
+        activeApp.id,
+        slotKey,
+        mapWorkplanTaskKey(task.id),
+        'marked_done'
+      )
+        .then(() => {
+          markTaskDone(slotKey, {
+            taskId: task.id,
+            taskTitle: task.title,
+            autoCompletionPct: task.autoCompletionPct,
+            actor: nickname || 'Founder Lead',
+            role: effectiveRole,
+          });
+          setNotice(`Marked "${task.title}" done (${effectiveRole}).`);
+        })
+        .catch((e: unknown) =>
+          setErrorMsg(e instanceof Error ? e.message : 'Unable to mark workplan item done.')
+        );
+      return;
+    }
     try {
       markTaskDone(slotKey, {
         taskId: task.id,
@@ -235,6 +297,30 @@ function ProgressTrackingSession({ grantId, slotKey }: { grantId: string; slotKe
   };
 
   const handleReopenTask = (task: DerivedWorkplanItem) => {
+    if (isApiMode && api && activeApp) {
+      setErrorMsg('');
+      setNotice('');
+      void updateConnectedWorkplanTask(
+        api,
+        activeApp.id,
+        slotKey,
+        mapWorkplanTaskKey(task.id),
+        'open'
+      )
+        .then(() => {
+          reopenTask(slotKey, {
+            taskId: task.id,
+            taskTitle: task.title,
+            actor: nickname || 'Founder Lead',
+            role: effectiveRole,
+          });
+          setNotice(`Reopened "${task.title}".`);
+        })
+        .catch((e: unknown) =>
+          setErrorMsg(e instanceof Error ? e.message : 'Unable to reopen workplan item.')
+        );
+      return;
+    }
     try {
       reopenTask(slotKey, {
         taskId: task.id,

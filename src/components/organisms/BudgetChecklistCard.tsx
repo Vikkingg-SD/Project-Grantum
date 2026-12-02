@@ -1,5 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
+import { useQueryClient } from '@tanstack/react-query';
+import { useConnectedSession } from '@/connected/ConnectedSessionProvider';
+import { resolveAttemptIdForSlot, syncConnectedAttemptWorkbench } from '@/connected/workspaceSync';
 import { AppButton } from '@/components/atoms/AppButton';
 import { AppInput } from '@/components/atoms/AppInput';
 import { AppText } from '@/components/atoms/AppText';
@@ -18,6 +21,8 @@ export interface BudgetChecklistCardProps {
 
 export function BudgetChecklistCard({ slotKey, canEdit }: BudgetChecklistCardProps) {
   const theme = useTheme();
+  const queryClient = useQueryClient();
+  const { isApiMode, api } = useConnectedSession();
   const records = useBudgetStore((state) => state.records);
   const hasSaved = useBudgetStore((state) => state.hasSaved);
   const status = useBudgetStore((state) => state.status);
@@ -53,6 +58,15 @@ export function BudgetChecklistCard({ slotKey, canEdit }: BudgetChecklistCardPro
   const [newUnitRate, setNewUnitRate] = useState('');
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+
+  const syncBudgetRemote = (summary: string) => {
+    if (!isApiMode || !api) return;
+    const attemptId = resolveAttemptIdForSlot(slotKey);
+    if (!attemptId) return;
+    void syncConnectedAttemptWorkbench(api, queryClient, attemptId, slotKey, summary).catch(
+      (e: unknown) => setError(e instanceof Error ? e.message : 'Unable to save budget changes.')
+    );
+  };
 
   return (
     <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
@@ -139,6 +153,7 @@ export function BudgetChecklistCard({ slotKey, canEdit }: BudgetChecklistCardPro
             setCapEdits({ slotKey });
             setError('');
             setNotice('Budget caps and overhead settings updated.');
+            syncBudgetRemote('Updated budget caps and overhead settings');
           }}
         />
       </View>
@@ -183,6 +198,7 @@ export function BudgetChecklistCard({ slotKey, canEdit }: BudgetChecklistCardPro
                 });
                 setError('');
                 setNotice(`Removed "${line.description}" from itemized budget.`);
+                syncBudgetRemote(`Removed budget line: ${line.description}`);
               }}
             />
           </View>
@@ -244,6 +260,7 @@ export function BudgetChecklistCard({ slotKey, canEdit }: BudgetChecklistCardPro
               setNewUnitRate('');
               setError('');
               setNotice('Added budget line item.');
+              syncBudgetRemote(`Added budget line: ${newDescription.trim()}`);
             } catch (e) {
               setNotice('');
               setError(e instanceof Error ? e.message : 'Unable to add budget line item.');

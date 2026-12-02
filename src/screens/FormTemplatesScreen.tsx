@@ -12,6 +12,13 @@ import { StatusBadge } from '@/components/atoms/StatusBadge';
 import { WorkspaceStudioBar } from '@/components/organisms/WorkspaceStudioBar';
 import { ScreenContainer } from '@/components/templates/ScreenContainer';
 import { queryKeys } from '@/api/queryKeys';
+import { ENV } from '@/config/env';
+import { useConnectedSession } from '@/connected/ConnectedSessionProvider';
+import { STANDALONE_GRANT_ID } from '@/connected/serverVersions';
+import {
+  createOrSelectConnectedAttempt,
+  syncConnectedAttemptWorkbench,
+} from '@/connected/workspaceSync';
 import { styles } from './workspacePageStyles';
 import { useTheme } from '@/hooks/useTheme';
 import { useLayoutMetrics } from '@/hooks/useLayoutMetrics';
@@ -56,7 +63,8 @@ export default function FormTemplatesScreen() {
     workspace.applications.find(
       (app) => app.projectId === activeProjectId && (!lastGrantId || app.grantId === lastGrantId)
     ) ?? workspace.applications.find((app) => app.projectId === activeProjectId);
-  const fallbackGrantId = lastGrantId ?? activeApp?.grantId ?? '1';
+  const fallbackGrantId =
+    lastGrantId ?? activeApp?.grantId ?? (ENV.DATA_SOURCE === 'mock' ? '1' : STANDALONE_GRANT_ID);
   const attempt = useWorkAttempt('');
   const fallback = useWorkAttempt(fallbackGrantId, { attemptId: undefined });
   const target = attempt.application ? attempt : fallback;
@@ -104,7 +112,9 @@ function FormTemplatesEditor({
   const theme = useTheme();
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { isApiMode, api, session, firebaseUser, saveSession } = useConnectedSession();
   const { desktop } = useLayoutMetrics();
+  const [applyingRemote, setApplyingRemote] = useState(false);
 
   const workspace = useWorkspaceStore((state) => state.workspace);
   const nickname = useWorkspaceStore((state) => state.nickname);
@@ -231,8 +241,8 @@ function FormTemplatesEditor({
     setNotice(`Added "${known ? known.title : cleanTitle}" to required sections.`);
   };
 
-  const handleApply = () => {
-    if (!canEdit) return;
+  const handleApply = async () => {
+    if (!canEdit || applyingRemote) return;
     if (!outputs.length) {
       setError('Choose at least one requested output.');
       return;
@@ -242,28 +252,55 @@ function FormTemplatesEditor({
       return;
     }
     try {
-      updateWorkbench(slotKey, (current) =>
-        applySelectedTemplate(
-          current,
-          kind,
-          outputs,
-          sections.map((item) => ({
-            title: item.title,
-            description: isKnownSection(item.title) ? undefined : item.description,
-          }))
-        )
+      const mappedTemplateSections = sections.map((item) => ({
+        title: item.title,
+        description: isKnownSection(item.title) ? undefined : item.description,
+      }));
+      let resolvedAttemptId = attemptId;
+      let resolvedSlotKey = slotKey;
+      if (isApiMode && api && session && firebaseUser && !resolvedAttemptId) {
+        setApplyingRemote(true);
+        const created = await createOrSelectConnectedAttempt(
+          api,
+          session,
+          queryClient,
+          saveSession,
+          firebaseUser.uid,
+          {
+            projectId: activeProjectId,
+            grantId: targetGrantId,
+            templateKind: kind,
+          }
+        );
+        resolvedAttemptId = created.application.id;
+        resolvedSlotKey = created.slotKey;
+      }
+      updateWorkbench(resolvedSlotKey, (current) =>
+        applySelectedTemplate(current, kind, outputs, mappedTemplateSections)
       );
-      markContentChanged(slotKey);
-      recordActivity(slotKey, {
+      markContentChanged(resolvedSlotKey);
+      recordActivity(resolvedSlotKey, {
         actor: nickname || 'Founder Lead',
         agent: 'agent-1-narrative',
         message: `Applied ${kind} template (${sections.length} required sections)`,
       });
+      if (isApiMode && api && resolvedAttemptId) {
+        setApplyingRemote(true);
+        await syncConnectedAttemptWorkbench(
+          api,
+          queryClient,
+          resolvedAttemptId,
+          resolvedSlotKey,
+          `Applied ${kind} template (${sections.length} required sections)`
+        );
+      }
       void queryClient.invalidateQueries({ queryKey: queryKeys.audit(targetGrantId) });
       setError('');
       setNotice('Template applied. Open Drafting workspace to review required sections.');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to apply template.');
+    } finally {
+      setApplyingRemote(false);
     }
   };
 
@@ -540,8 +577,9 @@ function FormTemplatesEditor({
             <AppButton
               label="Apply template"
               variant="primary"
-              disabled={!canEdit || !outputs.length || !sections.length}
-              onPress={handleApply}
+              isLoading={applyingRemote}
+              disabled={!canEdit || !outputs.length || !sections.length || applyingRemote}
+              onPress={() => void handleApply()}
             />
             <AppButton
               label="Open Drafting workspace"

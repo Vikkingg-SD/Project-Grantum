@@ -1,6 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
+import { useQueryClient } from '@tanstack/react-query';
 import Check from 'lucide-react-native/icons/check';
+import { useConnectedSession } from '@/connected/ConnectedSessionProvider';
+import { resolveAttemptIdForSlot, syncConnectedAttemptWorkbench } from '@/connected/workspaceSync';
+import { applicationWorkKey, workSlotKey } from '@/utils/workspace';
+import { useWorkspaceStore } from '@/store/useWorkspaceStore';
 import { AppButton } from '@/components/atoms/AppButton';
 import { AppInput } from '@/components/atoms/AppInput';
 import { AppText } from '@/components/atoms/AppText';
@@ -48,6 +53,10 @@ export function EligibilityPreflightPanel({
   onApplyToChat,
 }: EligibilityPreflightPanelProps) {
   const theme = useTheme();
+  const queryClient = useQueryClient();
+  const { isApiMode, api } = useConnectedSession();
+  const workspace = useWorkspaceStore((state) => state.workspace);
+  const answerTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [open, setOpen] = useState(true);
   const [newQuestion, setNewQuestion] = useState('');
   const [questionError, setQuestionError] = useState('');
@@ -68,9 +77,34 @@ export function EligibilityPreflightPanel({
 
   useEffect(() => {
     void hydrateEligibilityPreflight();
+    return () => {
+      if (answerTimer.current) clearTimeout(answerTimer.current);
+    };
   }, []);
 
   const projectId = project?.id ?? 'project-1';
+  const syncPreflightRemote = () => {
+    if (!isApiMode || !api) return;
+    const matched = attemptId
+      ? workspace.applications.find((app) => app.id === attemptId)
+      : workspace.applications.find(
+          (app) => app.projectId === projectId && app.grantId === grant.id
+        );
+    const resolvedSlot = matched
+      ? applicationWorkKey(workspace, matched)
+      : workSlotKey(projectId, grant.id);
+    const resolvedId = matched?.id ?? attemptId ?? resolveAttemptIdForSlot(resolvedSlot);
+    if (!resolvedId) return;
+    void syncConnectedAttemptWorkbench(
+      api,
+      queryClient,
+      resolvedId,
+      resolvedSlot,
+      'Updated eligibility preflight'
+    ).catch((e: unknown) =>
+      setQuestionError(e instanceof Error ? e.message : 'Unable to save preflight responses.')
+    );
+  };
   const profileRevisionId = revision?.id ?? 'latest';
   const chatSlot = preflightChatSlotKey(projectId, grant.id, attemptId);
   const chatSeq = chatSessions[chatSlot] ?? 1;
@@ -153,6 +187,7 @@ export function EligibilityPreflightPanel({
                 scanGrantAndProfile({ scope, grant, requirements, project, revision });
                 setQuestionError('');
                 setNotice('Generated pre-flight questions from this grant and project profile.');
+                syncPreflightRemote();
               }}
             />
             <AppButton
@@ -164,6 +199,7 @@ export function EligibilityPreflightPanel({
                 clearToEmptyTemplate(scope);
                 setQuestionError('');
                 setNotice('Cleared to an empty template ready for the agent or custom questions.');
+                syncPreflightRemote();
               }}
             />
             <AppButton
@@ -261,6 +297,7 @@ export function EligibilityPreflightPanel({
                         onPress={() => {
                           setCriterionStatus(record, criterion.id, statusKey);
                           setNotice('');
+                          syncPreflightRemote();
                         }}
                       />
                     );
@@ -272,7 +309,15 @@ export function EligibilityPreflightPanel({
                   value={criterion.answer}
                   editable={hydrated}
                   maxLength={500}
-                  onChangeText={(text) => setCriterionAnswer(record, criterion.id, text)}
+                  onChangeText={(text) => {
+                    setCriterionAnswer(record, criterion.id, text);
+                    if (isApiMode && api) {
+                      if (answerTimer.current) clearTimeout(answerTimer.current);
+                      answerTimer.current = setTimeout(() => {
+                        syncPreflightRemote();
+                      }, 450);
+                    }
+                  }}
                 />
               </View>
             ))
@@ -302,6 +347,7 @@ export function EligibilityPreflightPanel({
                   setNewQuestion('');
                   setQuestionError('');
                   setNotice('Added pre-flight question.');
+                  syncPreflightRemote();
                 } catch (e) {
                   setQuestionError(e instanceof Error ? e.message : 'Unable to add question.');
                 }

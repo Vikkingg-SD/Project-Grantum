@@ -1,5 +1,8 @@
 import React, { useState } from 'react';
 import { View, StyleSheet, Linking, Pressable } from 'react-native';
+import { useQueryClient } from '@tanstack/react-query';
+import { useConnectedSession } from '@/connected/ConnectedSessionProvider';
+import { syncConnectedAttemptWorkbench } from '@/connected/workspaceSync';
 import { ScreenContainer } from '@/components/templates/ScreenContainer';
 import { EmptyStateLayout } from '@/components/templates/EmptyStateLayout';
 import { AppText } from '@/components/atoms/AppText';
@@ -43,6 +46,8 @@ export default function ExportScreen() {
 
 function ExportSession({ grantId, slotKey }: { grantId: string; slotKey: string }) {
   const theme = useTheme();
+  const queryClient = useQueryClient();
+  const { isApiMode, api } = useConnectedSession();
   const { effectiveWidth } = useLayoutMetrics();
   const serviceAvailable = ENV.DATA_SOURCE !== 'mock';
   const local = useDraftStore((state) => state.drafts[slotKey] ?? EMPTY_DRAFT);
@@ -130,6 +135,15 @@ function ExportSession({ grantId, slotKey }: { grantId: string; slotKey: string 
       const triggered = triggerWebTextDownload(filename, content, mimeType);
       if (canEdit) {
         recordExportDownload(slotKey, localFormat, filename, nickname || 'Founder Lead');
+        if (isApiMode && api && activeApp) {
+          void syncConnectedAttemptWorkbench(
+            api,
+            queryClient,
+            activeApp.id,
+            slotKey,
+            `Downloaded .${localFormat} export`
+          ).catch(() => {});
+        }
       }
       setDownloadError('');
       setBundleNotice(
@@ -309,6 +323,10 @@ function ExportSession({ grantId, slotKey }: { grantId: string; slotKey: string 
                 <AppButton
                   label="Download bundle"
                   onPress={() => {
+                    if (isApiMode) {
+                      mutation.mutate({ format: selectedFormat.id, documentBody });
+                      return;
+                    }
                     void (async () => {
                       const cleanUrl = result.downloadUrl.trim();
                       const allowLocalHttp =

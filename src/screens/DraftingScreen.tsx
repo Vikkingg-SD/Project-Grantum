@@ -6,6 +6,9 @@ import Plus from 'lucide-react-native/icons/plus';
 import { IconButton } from '@/components/atoms/IconButton';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, View, type ViewStyle } from 'react-native';
+import { useQueryClient } from '@tanstack/react-query';
+import { useConnectedSession } from '@/connected/ConnectedSessionProvider';
+import { syncConnectedAttemptWorkbench } from '@/connected/workspaceSync';
 import { ScreenContainer } from '@/components/templates/ScreenContainer';
 import { EmptyStateLayout } from '@/components/templates/EmptyStateLayout';
 import { AppText } from '@/components/atoms/AppText';
@@ -47,6 +50,8 @@ export default function DraftingScreen() {
 
 function DraftingSession({ grantId, slotKey }: { grantId: string; slotKey: string }) {
   const theme = useTheme();
+  const queryClient = useQueryClient();
+  const { isApiMode, api } = useConnectedSession();
   const reduceMotion = useReduceMotion();
   const { mobile } = useLayoutMetrics();
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -153,6 +158,11 @@ function DraftingSession({ grantId, slotKey }: { grantId: string; slotKey: strin
     setDetailNotice('');
   };
 
+  const syncDraftChange = async (commitSummary: string) => {
+    if (!isApiMode || !api || !activeApp) return;
+    await syncConnectedAttemptWorkbench(api, queryClient, activeApp.id, slotKey, commitSummary);
+  };
+
   const handleAddSection = () => {
     const clean = sectionName.trim().replace(/\s+/g, ' ');
     if (!clean) {
@@ -181,7 +191,11 @@ function DraftingSession({ grantId, slotKey }: { grantId: string; slotKey: strin
       agent: 'agent-1-narrative',
       message: `Added required section: ${displayTitle}`,
     });
-    if (
+    if (isApiMode && api && activeApp) {
+      void syncDraftChange(`Added required section: ${displayTitle}`).catch((e: unknown) =>
+        setSectionError(e instanceof Error ? e.message : 'Unable to save added section.')
+      );
+    } else if (
       ENV.DATA_SOURCE !== 'mock' &&
       query.data?.requiredSections.includes(displayTitle) === false
     ) {
@@ -527,7 +541,17 @@ function DraftingSession({ grantId, slotKey }: { grantId: string; slotKey: strin
                         agent: 'agent-1-narrative',
                         message: `Updated section requirement: ${selectedItem.title}`,
                       });
-                      setDetailNotice('Saved custom section description.');
+                      if (isApiMode && api && activeApp) {
+                        void syncDraftChange(`Updated requirement: ${selectedItem.title}`)
+                          .then(() => setDetailNotice('Saved custom section description.'))
+                          .catch((e: unknown) =>
+                            setDetailNotice(
+                              e instanceof Error ? e.message : 'Unable to save description.'
+                            )
+                          );
+                      } else {
+                        setDetailNotice('Saved custom section description.');
+                      }
                     }}
                   />
                 </>
@@ -561,7 +585,19 @@ function DraftingSession({ grantId, slotKey }: { grantId: string; slotKey: strin
                       agent: 'agent-1-narrative',
                       message: `Saved section draft: ${selectedItem.title}`,
                     });
-                    setDetailNotice('Section draft saved. Run Audit again before exporting.');
+                    if (isApiMode && api && activeApp) {
+                      void syncDraftChange(`Saved section draft: ${selectedItem.title}`)
+                        .then(() =>
+                          setDetailNotice('Section draft saved. Run Audit again before exporting.')
+                        )
+                        .catch((e: unknown) =>
+                          setDetailNotice(
+                            e instanceof Error ? e.message : 'Unable to save section draft.'
+                          )
+                        );
+                    } else {
+                      setDetailNotice('Section draft saved. Run Audit again before exporting.');
+                    }
                   }}
                 />
                 <AppButton
@@ -623,7 +659,16 @@ function DraftingSession({ grantId, slotKey }: { grantId: string; slotKey: strin
                 status: 'running',
                 message: `Deleted section: ${target}`,
               });
-              if (ENV.DATA_SOURCE !== 'mock' && query.data.requiredSections.includes(target)) {
+              if (isApiMode && api && activeApp) {
+                void syncDraftChange(`Deleted section: ${target}`)
+                  .then(() => setDeleteSection(null))
+                  .catch((e: unknown) =>
+                    setSectionError(e instanceof Error ? e.message : 'Unable to delete section.')
+                  );
+              } else if (
+                ENV.DATA_SOURCE !== 'mock' &&
+                query.data.requiredSections.includes(target)
+              ) {
                 mutation.mutate(
                   { action: 'deleteRequirement', sectionName: target },
                   { onSuccess: () => setDeleteSection(null) }

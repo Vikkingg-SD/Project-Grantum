@@ -19,6 +19,7 @@ import type {
   ProjectProfileAuditRecord,
 } from '@/types/workspace';
 import type { WorkSlotBudgetRecord } from '@/utils/budget';
+import { parseNonNegativeAmount, parsePositiveQuantity } from '@/utils/budget';
 import { emptyWorkbench, type DraftWorkbench } from '@/utils/drafting';
 import type { GrantPreflightRecord } from '@/utils/eligibilityPreflight';
 import { parseVaultDocs, PROFILE_FIELD_DEFINITIONS } from '@/utils/profileAudit';
@@ -27,8 +28,13 @@ import type {
   WorkplanTaskOverride,
   WorkSlotProgressRecord,
 } from '@/utils/progressTracking';
-import type { SourceModerationStatus, SourceSuggestion } from '@/utils/sourceSuggestions';
-import { applicationWorkKey, type Workspace } from '@/utils/workspace';
+import type {
+  BountyFormInput,
+  SourceLinkVerificationResult,
+  SourceModerationStatus,
+  SourceSuggestion,
+} from '@/utils/sourceSuggestions';
+import { applicationWorkKey, workSlotKey, type Workspace } from '@/utils/workspace';
 import type {
   AccountPreferences,
   Attempt,
@@ -49,6 +55,7 @@ import type {
 import {
   createRequestUuid,
   getAttemptVersion,
+  getBountyVersion,
   getProjectVersion,
   setAttemptVersion,
   setBountyVersion,
@@ -1032,4 +1039,316 @@ export async function transitionConnectedAttemptStatus(
   }));
   await queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
   return updated;
+}
+
+export function resolveAttemptIdForSlot(slotKey: string): string | null {
+  const { workspace } = useWorkspaceStore.getState();
+  const matched = workspace.applications.find(
+    (app) =>
+      applicationWorkKey(workspace, app) === slotKey ||
+      workSlotKey(app.projectId, app.grantId) === slotKey
+  );
+  return matched?.id ?? null;
+}
+
+export async function syncConnectedAttemptWorkbench(
+  api: ConnectedClient,
+  queryClient: QueryClient,
+  attemptId: string,
+  slotKey: string,
+  commitSummary = ''
+): Promise<Attempt> {
+  const { workspace } = useWorkspaceStore.getState();
+  const bundle = workspace.applications.find((item) => item.id === attemptId);
+  const work = useWorkbenchStore.getState().work[slotKey];
+  const budgetRecord = useBudgetStore.getState().records[slotKey];
+  const progressRecord = useProgressStore.getState().records[slotKey];
+  const draftState = useDraftStore.getState().drafts[slotKey];
+  const preflightRecords = useEligibilityPreflightStore.getState().records;
+
+  const current = await api.attempt(attemptId);
+  const version = getAttemptVersion(attemptId) ?? current.version;
+
+  const mappedSections =
+    work && work.sections.length > 0
+      ? work.sections.map((section) => ({
+          id: section.id,
+          name: section.title,
+          text: section.text,
+          evidence: section.evidence,
+          description: section.description,
+          isCustom: section.isCustom,
+        }))
+      : current.sections;
+
+  const outputs: OutputKind[] = work && work.outputs.length > 0 ? work.outputs : current.outputs;
+
+  const budgetLines =
+    budgetRecord && budgetRecord.items.length > 0
+      ? budgetRecord.items
+          .map((item) => {
+            const qty = parsePositiveQuantity(item.quantity);
+            const rate = parseNonNegativeAmount(item.unitRate);
+            const amountMinor = qty !== null && rate !== null ? Math.round(qty * rate * 100) : 0;
+            return {
+              name: item.description.trim() || 'Budget item',
+              amountMinor,
+              currency: 'USD' as const,
+            };
+          })
+          .filter((item) => item.name.length > 0)
+      : current.budget;
+
+  const matchingPreflight = bundle
+    ? Object.values(preflightRecords)
+        .filter((rec) => rec.projectId === bundle.projectId && rec.grantId === bundle.grantId)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]
+    : undefined;
+
+  const workbenchMeta = {
+    ...(current.workbenchMeta ?? {}),
+    ...(work?.pitchSlides ? { pitchSlides: work.pitchSlides } : {}),
+    ...(work?.requirementMappings ? { requirementMappings: work.requirementMappings } : {}),
+    ...(budgetRecord
+      ? {
+          budgetConfig: {
+            fundingCap: budgetRecord.fundingCap,
+            overheadPctCap: budgetRecord.overheadPctCap,
+            overheadAmount: budgetRecord.overheadAmount,
+            items: budgetRecord.items,
+          },
+        }
+      : {}),
+    ...(matchingPreflight
+      ? { preflight: matchingPreflight as unknown as Record<string, unknown> }
+      : {}),
+    ...(progressRecord
+      ? {
+          activityLog: progressRecord.activityLog as unknown as Record<string, unknown>[],
+          exportedFormats: progressRecord.exportedFormats,
+        }
+      : {}),
+    ...(draftState?.auditedSignature || work?.auditedSignature
+      ? { auditedSignature: draftState?.auditedSignature ?? work?.auditedSignature ?? null }
+      : {}),
+  };
+
+  const updated = await api.patch<Attempt>(`/attempts/${encodeURIComponent(attemptId)}`, {
+    version,
+    title: current.title,
+    sections: mappedSections,
+    budget: budgetLines,
+    outputs,
+    exportNarrative: draftState?.exportDocument ?? current.exportNarrative,
+    templateKind: work?.kind ?? current.templateKind,
+    templateApplied: work ? Boolean(work.templateApplied) : current.templateApplied,
+    removedCatalogSections: work?.removedCatalogSections ?? current.removedCatalogSections,
+    workbenchMeta,
+    commitSummary,
+  });
+  setAttemptVersion(updated.id, updated.version);
+
+  const nextBundle = mapBackendAttemptToBundle(updated);
+  useWorkspaceStore.setState((prev) => ({
+    workspace: {
+      ...prev.workspace,
+      applications: prev.workspace.applications.map((item) =>
+        item.id === nextBundle.id ? nextBundle : item
+      ),
+    },
+  }));
+
+  if (commitSummary) {
+    const [revs, audits] = await Promise.all([
+      api.get<Revision[]>(`/attempts/${encodeURIComponent(attemptId)}/revisions`),
+      api.get<Audit[]>(`/attempts/${encodeURIComponent(attemptId)}/audits`),
+    ]);
+    const refreshedWorkbench = mapBackendAttemptToWorkbench(updated, revs, audits);
+    useWorkbenchStore.setState((prev) => ({
+      work: {
+        ...prev.work,
+        [slotKey]: refreshedWorkbench,
+      },
+    }));
+  }
+
+  const grantKey = updated.grantId ?? STANDALONE_GRANT_ID;
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: queryKeys.dashboard }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.draft(grantKey) }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.audit(grantKey, slotKey) }),
+  ]);
+  return updated;
+}
+
+export async function restoreConnectedAttemptVersion(
+  api: ConnectedClient,
+  queryClient: QueryClient,
+  attemptId: string,
+  slotKey: string,
+  revisionNumber: number
+): Promise<Attempt> {
+  const current = await api.attempt(attemptId);
+  const version = getAttemptVersion(attemptId) ?? current.version;
+  const restored = await api.post<Attempt>(`/attempts/${encodeURIComponent(attemptId)}/restore`, {
+    version,
+    revision: revisionNumber,
+  });
+  setAttemptVersion(restored.id, restored.version);
+
+  const [revs, audits] = await Promise.all([
+    api.get<Revision[]>(`/attempts/${encodeURIComponent(attemptId)}/revisions`),
+    api.get<Audit[]>(`/attempts/${encodeURIComponent(attemptId)}/audits`),
+  ]);
+  const refreshedWorkbench = mapBackendAttemptToWorkbench(restored, revs, audits);
+  const nextBundle = mapBackendAttemptToBundle(restored);
+  useWorkspaceStore.setState((prev) => ({
+    workspace: {
+      ...prev.workspace,
+      applications: prev.workspace.applications.map((item) =>
+        item.id === nextBundle.id ? nextBundle : item
+      ),
+    },
+  }));
+  useWorkbenchStore.setState((prev) => ({
+    work: { ...prev.work, [slotKey]: refreshedWorkbench },
+  }));
+
+  const grantKey = restored.grantId ?? STANDALONE_GRANT_ID;
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: queryKeys.dashboard }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.draft(grantKey) }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.audit(grantKey, slotKey) }),
+  ]);
+  return restored;
+}
+
+export async function updateConnectedWorkplanTask(
+  api: ConnectedClient,
+  attemptId: string,
+  slotKey: string,
+  taskKey: 'sections' | 'audit' | 'budget' | 'export' | 'submission',
+  status: 'open' | 'verified' | 'marked_done'
+): Promise<WorkplanTask[]> {
+  const tasks = await api.post<WorkplanTask[]>(
+    `/attempts/${encodeURIComponent(attemptId)}/tasks/${encodeURIComponent(taskKey)}`,
+    { status }
+  );
+  const attempt = await api.attempt(attemptId);
+  const record = mapTasksToProgressRecord(slotKey, attempt, tasks);
+  useProgressStore.setState((prev) => ({
+    records: {
+      ...prev.records,
+      [slotKey]: {
+        ...(prev.records[slotKey] ?? record),
+        taskOverrides: record.taskOverrides,
+        updatedAt: new Date().toISOString(),
+      },
+    },
+    hasSaved: true,
+  }));
+  return tasks;
+}
+
+export async function verifyConnectedBountyLink(
+  api: ConnectedClient,
+  url: string
+): Promise<SourceLinkVerificationResult> {
+  const res = await api.post<{
+    status: 'confirmed' | 'unconfirmed' | 'blocked';
+    confirmed: boolean;
+    normalizedUrl: string | null;
+    priority: 'medium' | 'higher';
+    priorityTag: '#medium-priority' | '#higher-priority';
+    badgeLabel: string;
+    message: string;
+  }>('/bounties/verify-link', { url });
+  return {
+    status:
+      res.status === 'confirmed'
+        ? 'confirmed'
+        : res.status === 'unconfirmed'
+          ? 'format-valid'
+          : 'invalid-syntax',
+    normalizedUrl: res.normalizedUrl ?? undefined,
+    priority: res.priority,
+    priorityTag: res.priorityTag,
+    badgeLabel: res.badgeLabel,
+    message: res.message,
+  };
+}
+
+export async function saveConnectedBounty(
+  api: ConnectedClient,
+  input: BountyFormInput,
+  mode: 'draft' | 'submit',
+  existingId?: string
+): Promise<{ entry: SourceSuggestion }> {
+  const payloadBase = {
+    title: input.title.trim(),
+    url: input.url.trim(),
+    region: input.region.trim(),
+    prizePool: input.prizePool.trim(),
+    mission: input.mission.trim(),
+    note: input.note.trim(),
+    linkConfirmed: Boolean(input.linkConfirmed),
+    mode,
+  };
+  let saved: Bounty;
+  if (existingId) {
+    let version = getBountyVersion(existingId);
+    if (!version) {
+      const list = await api.get<Bounty[]>('/bounties');
+      version = list.find((item) => item.id === existingId)?.version ?? 1;
+    }
+    saved = await api.patch<Bounty>(`/bounties/${encodeURIComponent(existingId)}`, {
+      ...payloadBase,
+      version,
+    });
+  } else {
+    saved = await api.post<Bounty>('/bounties', {
+      ...payloadBase,
+      requestKey: createRequestUuid(),
+    });
+  }
+  setBountyVersion(saved.id, saved.version);
+  const entry = mapBackendBountyToSourceSuggestion(saved);
+  useSourceSuggestionStore.setState((prev) => {
+    const exists = prev.entries.some((item) => item.id === entry.id);
+    return {
+      entries: exists
+        ? prev.entries.map((item) => (item.id === entry.id ? entry : item))
+        : [entry, ...prev.entries],
+    };
+  });
+  return { entry };
+}
+
+export async function moderateConnectedBounty(
+  api: ConnectedClient,
+  bountyId: string,
+  decision: 'accepted' | 'changes-requested' | 'declined',
+  note: string
+): Promise<SourceSuggestion> {
+  const statusMap = {
+    accepted: 'approved',
+    declined: 'rejected',
+    'changes-requested': 'changes_requested',
+  } as const;
+  let version = getBountyVersion(bountyId);
+  if (!version) {
+    const queue = await api.get<Bounty[]>('/staff/bounties');
+    version = queue.find((item) => item.id === bountyId)?.version ?? 1;
+  }
+  const updated = await api.post<Bounty>(`/staff/bounties/${encodeURIComponent(bountyId)}/review`, {
+    version,
+    status: statusMap[decision],
+    note: note.trim() || 'Reviewed by staff',
+  });
+  setBountyVersion(updated.id, updated.version);
+  const entry = mapBackendBountyToSourceSuggestion(updated);
+  useSourceSuggestionStore.setState((prev) => ({
+    entries: prev.entries.map((item) => (item.id === entry.id ? entry : item)),
+  }));
+  return entry;
 }
