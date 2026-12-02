@@ -87,7 +87,8 @@ export function AttemptPane(
   const [openedAt] = useState(Date.now);
   const query = useAttemptAccess(api, scope, attemptId);
   const record = query.data?.record;
-  const opportunityId = record && (!grantId || record.grantId === grantId) ? record.grantId : '';
+  const opportunityId =
+    record && (!grantId || record.grantId === grantId) ? (record.grantId ?? '') : '';
   const grant = useQuery({
     queryKey: [...scope, 'opportunity', opportunityId, ''],
     queryFn: () => api.grantDetail(opportunityId),

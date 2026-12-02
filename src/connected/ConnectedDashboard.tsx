@@ -82,7 +82,7 @@ export function ConnectedDashboard(props: Props) {
         <HeroContinueCard
           projectTitle={activeDraft.grantTitle || activeDraft.title}
           completionPct={activeDraft.completionPct}
-          onResume={() => openAttempt(activeDraft.id, activeDraft.grantId)}
+          onResume={() => openAttempt(activeDraft.id, activeDraft.grantId ?? '')}
         />
       ) : (
         <HeroContinueCard variant="no-session" onStartNew={openDiscovery} />

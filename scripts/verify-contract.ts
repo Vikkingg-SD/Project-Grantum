@@ -465,10 +465,20 @@ async function main() {
     );
 
     const mock = getDataSource();
-    check('mock seam returns selected grant', (await mock.getProposalDraft('2')).grantId === '2');
+    const mockInitial = await mock.getProposalDraft('2');
+    check(
+      'mock seam returns selected grant cleanly uncompleted',
+      mockInitial.grantId === '2' && mockInitial.completionPct === 0
+    );
     await mock.runAudit('2');
     check(
-      'mock scan reaches terminal state',
+      'mock scan fails when required sections are unauthored',
+      (await mock.getLatestAuditScan('2'))?.status === 'failed'
+    );
+    await mock.mutateSections('2', { action: 'restore' });
+    await mock.runAudit('2');
+    check(
+      'mock scan reaches passed terminal state after authoring',
       (await mock.getLatestAuditScan('2'))?.status === 'passed'
     );
     await rejection('mock unknown ID does not borrow first grant', () => mock.getGrant('missing'));

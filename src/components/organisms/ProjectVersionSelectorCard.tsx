@@ -1,5 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
+import { useQueryClient } from '@tanstack/react-query';
+import { useConnectedSession } from '@/connected/ConnectedSessionProvider';
+import {
+  parseProjectRevisionVersion,
+  restoreConnectedAttemptVersion,
+  syncConnectedAttemptProfile,
+  syncConnectedAttemptWorkbench,
+  transitionConnectedAttemptStatus,
+} from '@/connected/workspaceSync';
 import { AppButton } from '@/components/atoms/AppButton';
 import { AppInput } from '@/components/atoms/AppInput';
 import { AppText } from '@/components/atoms/AppText';
@@ -22,7 +31,7 @@ import {
 import { evaluateFinishReview } from '@/utils/finishReview';
 import { normalizeSectionTitle } from '@/utils/sectionCatalog';
 import { generateId } from '@/utils/uuid';
-import { getProfileSyncLag } from '@/utils/workspace';
+import { applicationWorkKey, getProfileSyncLag } from '@/utils/workspace';
 
 export interface ProjectVersionSelectorCardProps {
   slotKey: string;
@@ -48,6 +57,8 @@ export function ProjectVersionSelectorCard({
   const canEditSlot = canEdit && !isLocked;
   const canReviewSlot = canReview && !isLocked;
   const theme = useTheme();
+  const queryClient = useQueryClient();
+  const { isApiMode, api } = useConnectedSession();
   const [finishInfoOpen, setFinishInfoOpen] = useState(false);
   const [selectedSectionNorm, setSelectedSectionNorm] = useState('');
   const [sectionDraftState, setSectionDraftState] = useState<{
@@ -74,9 +85,11 @@ export function ProjectVersionSelectorCard({
 
   const activeProject =
     workspace.projects.find((p) => p.id === activeProjectId) ?? workspace.projects[0];
-  const activeApp = workspace.applications.find(
-    (app) => app.projectId === activeProjectId && app.grantId === grantId
-  );
+  const activeApp =
+    workspace.applications.find((app) => applicationWorkKey(workspace, app) === slotKey) ??
+    workspace.applications.find(
+      (app) => app.projectId === activeProjectId && app.grantId === grantId
+    );
   const pinnedProfileRevisionId =
     activeApp?.profileRevisionId ?? activeProject?.currentRevisionId ?? 'latest';
   const projectRevisions = useMemo(
@@ -168,6 +181,28 @@ export function ProjectVersionSelectorCard({
                 accessibilityLabel={`#${stepNum} ${rev.id}${isHead ? ' (HEAD)' : ''}. Select profile commit`}
                 onPress={() => {
                   if (!activeApp || !canEditSlot || isPinned) return;
+                  if (isApiMode && api) {
+                    const targetVer = parseProjectRevisionVersion(rev.id) ?? 1;
+                    void syncConnectedAttemptProfile(api, queryClient, activeApp.id, targetVer)
+                      .then(() => {
+                        markContentChanged(slotKey);
+                        recordActivity(slotKey, {
+                          actor: nickname || 'Founder Lead',
+                          agent: 'system',
+                          message: `Pinned profile commit #${stepNum} (${rev.id})`,
+                        });
+                        setSlotError('');
+                        setSlotNotice(
+                          `Pinned work slot to profile commit #${stepNum} (${rev.id}: ${rev.summary}).`
+                        );
+                      })
+                      .catch((e: unknown) =>
+                        setSlotError(
+                          e instanceof Error ? e.message : 'Unable to switch profile commit'
+                        )
+                      );
+                    return;
+                  }
                   try {
                     setWorkSlotProfileRevision(activeApp.id, rev.id);
                     markContentChanged(slotKey);
@@ -274,6 +309,19 @@ export function ProjectVersionSelectorCard({
                       setSlotNotice(
                         `Saved "${selectedSectionItem.title}" section text. Run Audit to verify.`
                       );
+                      if (isApiMode && api && activeApp) {
+                        void syncConnectedAttemptWorkbench(
+                          api,
+                          queryClient,
+                          activeApp.id,
+                          slotKey,
+                          `Updated section text: ${selectedSectionItem.title}`
+                        ).catch((e: unknown) =>
+                          setSlotError(
+                            e instanceof Error ? e.message : 'Unable to save section text'
+                          )
+                        );
+                      }
                     }}
                   />
                 </View>
@@ -333,6 +381,27 @@ export function ProjectVersionSelectorCard({
                   agent: 'system',
                   message: `Committed section version #${nextStep}: ${summaryText}`,
                 });
+                if (isApiMode && api && activeApp) {
+                  void syncConnectedAttemptWorkbench(
+                    api,
+                    queryClient,
+                    activeApp.id,
+                    slotKey,
+                    summaryText
+                  )
+                    .then(() => {
+                      setSectionDraftState(null);
+                      setCommitSummary('');
+                      setSlotError('');
+                      setSlotNotice(`Committed section version #${nextStep}: ${summaryText}`);
+                    })
+                    .catch((e: unknown) =>
+                      setSlotError(
+                        e instanceof Error ? e.message : 'Unable to commit section version'
+                      )
+                    );
+                  return;
+                }
                 setSectionDraftState(null);
                 setCommitSummary('');
                 setSlotError('');
@@ -356,6 +425,40 @@ export function ProjectVersionSelectorCard({
                     accessibilityLabel={`Restore #${stepNum}: ${ver.summary}. Section text version`}
                     onPress={() => {
                       if (!canEditSlot) return;
+                      if (isApiMode && api && activeApp) {
+                        const match = /-rev-(\d+)$/.exec(ver.id);
+                        const revNum = match ? Number(match[1]) : NaN;
+                        if (!Number.isFinite(revNum)) {
+                          setSlotError('Cannot restore version without a server revision number.');
+                          return;
+                        }
+                        void restoreConnectedAttemptVersion(
+                          api,
+                          queryClient,
+                          activeApp.id,
+                          slotKey,
+                          revNum
+                        )
+                          .then(() => {
+                            setSectionDraftState(null);
+                            markContentChanged(slotKey);
+                            recordActivity(slotKey, {
+                              actor: nickname || 'Founder Lead',
+                              agent: 'system',
+                              message: `Restored section version #${stepNum} (${ver.summary})`,
+                            });
+                            setSlotError('');
+                            setSlotNotice(
+                              `Restored section text from commit #${stepNum} (${ver.summary}).`
+                            );
+                          })
+                          .catch((e: unknown) =>
+                            setSlotError(
+                              e instanceof Error ? e.message : 'Unable to restore section version'
+                            )
+                          );
+                        return;
+                      }
                       try {
                         const backupId = `v${work.versions.length + 1}-${generateId('backup').slice(-4)}`;
                         updateWorkbench(slotKey, (current) =>
@@ -427,6 +530,22 @@ export function ProjectVersionSelectorCard({
             }
             onPress={() => {
               if (!finishReview.canTransition || (!canEditSlot && !canReviewSlot)) return;
+              if (isApiMode && api) {
+                void transitionConnectedAttemptStatus(api, queryClient, activeApp.id, 'review')
+                  .then(() => {
+                    recordActivity(slotKey, {
+                      actor: nickname || 'Founder Lead',
+                      agent: 'system',
+                      message: 'Marked application IN REVIEW',
+                    });
+                    setSlotError('');
+                    setSlotNotice('Application marked IN REVIEW. Editing remains reversible.');
+                  })
+                  .catch((e: unknown) =>
+                    setSlotError(e instanceof Error ? e.message : 'Unable to update status')
+                  );
+                return;
+              }
               try {
                 setWorkSlotReviewStatus(activeApp.id, 'review');
                 recordActivity(slotKey, {
@@ -453,6 +572,24 @@ export function ProjectVersionSelectorCard({
             }
             onPress={() => {
               if (!finishReview.canTransition || (!canEditSlot && !canReviewSlot)) return;
+              if (isApiMode && api) {
+                void transitionConnectedAttemptStatus(api, queryClient, activeApp.id, 'ready')
+                  .then(() => {
+                    recordActivity(slotKey, {
+                      actor: nickname || 'Founder Lead',
+                      agent: 'system',
+                      message: 'Finished application review checks (marked READY)',
+                    });
+                    setSlotError('');
+                    setSlotNotice(
+                      'Application marked READY. You can reopen it at any time; nothing was sent externally.'
+                    );
+                  })
+                  .catch((e: unknown) =>
+                    setSlotError(e instanceof Error ? e.message : 'Unable to finish application')
+                  );
+                return;
+              }
               try {
                 setWorkSlotReviewStatus(
                   activeApp.id,
@@ -482,6 +619,23 @@ export function ProjectVersionSelectorCard({
             }
             onPress={() => {
               if (!finishReview.canTransition || !canEditSlot) return;
+              if (isApiMode && api) {
+                void transitionConnectedAttemptStatus(api, queryClient, activeApp.id, 'drafting')
+                  .then(() => {
+                    recordActivity(slotKey, {
+                      actor: nickname || 'Founder Lead',
+                      agent: 'system',
+                      status: 'running',
+                      message: 'Reopened application to DRAFTING',
+                    });
+                    setSlotError('');
+                    setSlotNotice('Work slot reopened to DRAFTING for further edits.');
+                  })
+                  .catch((e: unknown) =>
+                    setSlotError(e instanceof Error ? e.message : 'Unable to reopen application')
+                  );
+                return;
+              }
               try {
                 setWorkSlotReviewStatus(activeApp.id, 'drafting');
                 recordActivity(slotKey, {
@@ -512,6 +666,27 @@ export function ProjectVersionSelectorCard({
             disabled={!canEditSlot}
             onPress={() => {
               if (!canEditSlot) return;
+              if (isApiMode && api) {
+                const targetVer =
+                  parseProjectRevisionVersion(activeProject?.currentRevisionId) ?? 1;
+                void syncConnectedAttemptProfile(api, queryClient, activeApp.id, targetVer)
+                  .then(() => {
+                    markContentChanged(slotKey);
+                    recordActivity(slotKey, {
+                      actor: nickname || 'Founder Lead',
+                      agent: 'system',
+                      message: `Pulled latest profile revision ${activeProject?.currentRevisionId}`,
+                    });
+                    setSlotError('');
+                    setSlotNotice(
+                      `Pulled latest profile revision ${activeProject?.currentRevisionId} into work slot.`
+                    );
+                  })
+                  .catch((e: unknown) =>
+                    setSlotError(e instanceof Error ? e.message : 'Unable to pull profile revision')
+                  );
+                return;
+              }
               try {
                 pullWorkSlotProfile(activeApp.id);
                 markContentChanged(slotKey);
@@ -554,6 +729,19 @@ export function ProjectVersionSelectorCard({
             setSlotNotice(
               `Approved all ${slotAudit.totalRequirements} requirement mappings as ${activeRole.toUpperCase()}.`
             );
+            if (isApiMode && api && activeApp) {
+              void syncConnectedAttemptWorkbench(
+                api,
+                queryClient,
+                activeApp.id,
+                slotKey,
+                `Approved ${slotAudit.totalRequirements} requirement mappings`
+              ).catch((e: unknown) =>
+                setSlotError(
+                  e instanceof Error ? e.message : 'Unable to save approved requirements'
+                )
+              );
+            }
           }}
         />
       )}

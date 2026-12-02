@@ -34,6 +34,8 @@ import {
 } from '@/utils/sourceSuggestions';
 import { useTheme } from '@/hooks/useTheme';
 import { useEscapeDismiss } from '@/hooks/useEscapeDismiss';
+import { useConnectedSession } from '@/connected/ConnectedSessionProvider';
+import { saveConnectedBounty, verifyConnectedBountyLink } from '@/connected/workspaceSync';
 import { SPACING } from '@/config/theme';
 
 const EMPTY_FORM: BountyFormInput = {
@@ -114,6 +116,7 @@ export function formatModerationBadge(entry: SourceSuggestion): {
 
 export function SourceSuggestions() {
   const theme = useTheme();
+  const { isApiMode, api } = useConnectedSession();
   const { entries, hydrated, status, submitting, saveDraft, submitBounty } =
     useSourceSuggestionStore();
   const [open, setOpen] = useState(false);
@@ -254,7 +257,10 @@ export function SourceSuggestions() {
     const token = ++verifyToken.current;
     setVerifyingLink(true);
     try {
-      const checked = await verifySourceLinkLive(currentUrl);
+      const checked =
+        isApiMode && api
+          ? await verifyConnectedBountyLink(api, currentUrl)
+          : await verifySourceLinkLive(currentUrl);
       if (verifyToken.current !== token) return;
       setLiveResult({ url: currentUrl, result: checked });
       setForm((current) =>
@@ -262,16 +268,32 @@ export function SourceSuggestions() {
           ? { ...current, linkConfirmed: checked.status === 'confirmed' }
           : current
       );
+    } catch (failure) {
+      if (verifyToken.current === token) {
+        setError(failure instanceof Error ? failure.message : 'Unable to verify source link.');
+      }
     } finally {
       if (verifyToken.current === token) setVerifyingLink(false);
     }
   };
 
-  const handleSaveDraft = () => {
+  const handleSaveDraft = async () => {
     setValidationMode('draft');
     setError('');
     const draftErrors = validateSource(form.title, form.url, form.note);
     if (Object.values(draftErrors).some(Boolean)) return;
+    if (isApiMode && api) {
+      try {
+        await saveConnectedBounty(api, form, 'draft', editingId);
+        setLastEmailDraft(null);
+        setFeedback('Draft saved to your source list. Complete all required fields to submit.');
+        setHistoryOpen(true);
+        close();
+      } catch (failure) {
+        setError(failure instanceof Error ? failure.message : 'Unable to save source draft.');
+      }
+      return;
+    }
     const result = saveDraft(form, editingId);
     if (result.error) {
       setError(result.error);
@@ -290,34 +312,44 @@ export function SourceSuggestions() {
     if (Object.values(errors).some(Boolean)) return;
     let verifiedStatus = activeLinkCheck.status;
     let confirmedFlag = activeLinkCheck.status === 'confirmed';
-    if (!liveResult || liveResult.url !== form.url.trim()) {
-      const checked = await verifySourceLinkLive(form.url.trim());
-      verifiedStatus = checked.status;
-      confirmedFlag = checked.status === 'confirmed';
-    }
-    const payload: BountyFormInput = { ...form, linkConfirmed: confirmedFlag };
-    const result = await submitBounty(payload, editingId);
-    if (result.error) {
-      setError(result.error);
-      if (result.entry) {
-        setEditingId(result.entry.id);
-        setHistoryOpen(true);
+    try {
+      if (!liveResult || liveResult.url !== form.url.trim()) {
+        const checked =
+          isApiMode && api
+            ? await verifyConnectedBountyLink(api, form.url.trim())
+            : await verifySourceLinkLive(form.url.trim());
+        verifiedStatus = checked.status;
+        confirmedFlag = checked.status === 'confirmed';
       }
-      return;
+      const payload: BountyFormInput = { ...form, linkConfirmed: confirmedFlag };
+      const result =
+        isApiMode && api
+          ? await saveConnectedBounty(api, payload, 'submit', editingId)
+          : await submitBounty(payload, editingId);
+      if ('error' in result && result.error) {
+        setError(result.error);
+        if (result.entry) {
+          setEditingId(result.entry.id);
+          setHistoryOpen(true);
+        }
+        return;
+      }
+      const emailDraft = buildBountyEmailDraft(payload, {
+        receiptId: result.entry?.receiptId,
+        verifiedStatus,
+      });
+      setLastEmailDraft(emailDraft);
+      const openedMail = await openBountyMailDraft(emailDraft.mailtoUrl);
+      setFeedback(
+        openedMail
+          ? `Submitted "${result.entry?.title ?? form.title.trim()}" (${emailDraft.verificationLabel}) and opened an email draft to ${GRANTUM_BOUNTY_EMAIL}.`
+          : `Submitted "${result.entry?.title ?? form.title.trim()}" (${emailDraft.verificationLabel}). Open the drafted email to ${GRANTUM_BOUNTY_EMAIL} below.`
+      );
+      setHistoryOpen(true);
+      close();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Unable to submit source.');
     }
-    const emailDraft = buildBountyEmailDraft(payload, {
-      receiptId: result.entry?.receiptId,
-      verifiedStatus,
-    });
-    setLastEmailDraft(emailDraft);
-    const openedMail = await openBountyMailDraft(emailDraft.mailtoUrl);
-    setFeedback(
-      openedMail
-        ? `Submitted "${result.entry?.title ?? form.title.trim()}" (${emailDraft.verificationLabel}) and opened an email draft to ${GRANTUM_BOUNTY_EMAIL}.`
-        : `Submitted "${result.entry?.title ?? form.title.trim()}" (${emailDraft.verificationLabel}). Open the drafted email to ${GRANTUM_BOUNTY_EMAIL} below.`
-    );
-    setHistoryOpen(true);
-    close();
   };
 
   const handleDirectSubmit = async (entry: SourceSuggestion) => {
@@ -335,20 +367,27 @@ export function SourceSuggestions() {
       mission: entry.mission ?? '',
       note: entry.note,
     };
-    const result = await submitBounty(payload, entry.id);
-    if (result.error) {
-      setFeedback(result.error);
-      return;
+    try {
+      const result =
+        isApiMode && api
+          ? await saveConnectedBounty(api, payload, 'submit', entry.id)
+          : await submitBounty(payload, entry.id);
+      if ('error' in result && result.error) {
+        setFeedback(result.error);
+        return;
+      }
+      const emailDraft = buildBountyEmailDraft(payload, {
+        receiptId: result.entry?.receiptId ?? entry.receiptId,
+        verifiedStatus: entry.linkConfirmed ? 'confirmed' : 'format-valid',
+      });
+      setLastEmailDraft(emailDraft);
+      await openBountyMailDraft(emailDraft.mailtoUrl);
+      setFeedback(
+        `Submitted "${entry.title}" (${emailDraft.verificationLabel}) and drafted email to ${GRANTUM_BOUNTY_EMAIL}.`
+      );
+    } catch (failure) {
+      setFeedback(failure instanceof Error ? failure.message : 'Unable to submit source.');
     }
-    const emailDraft = buildBountyEmailDraft(payload, {
-      receiptId: result.entry?.receiptId ?? entry.receiptId,
-      verifiedStatus: entry.linkConfirmed ? 'confirmed' : 'format-valid',
-    });
-    setLastEmailDraft(emailDraft);
-    await openBountyMailDraft(emailDraft.mailtoUrl);
-    setFeedback(
-      `Submitted "${entry.title}" (${emailDraft.verificationLabel}) and drafted email to ${GRANTUM_BOUNTY_EMAIL}.`
-    );
   };
 
   const cityStateOptions = getCityStateOptionsForRegion(form.regionChoice);
@@ -689,7 +728,7 @@ export function SourceSuggestions() {
             label="Save draft"
             variant="outline"
             disabled={!hydrated || submitting}
-            onPress={handleSaveDraft}
+            onPress={() => void handleSaveDraft()}
           />
           <AppButton label="Cancel" variant="ghost" onPress={close} />
           <AppText variant="caption" color="muted">

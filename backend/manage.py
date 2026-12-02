@@ -24,6 +24,7 @@ DB_ADMIN = "grantum_local_admin"
 MIGRATOR = "grantum_migrator"
 APP = "grantum_app"
 DATABASE = "grantum"
+WORKSPACE_DATABASE = "grantum_workspace"
 TEST_DATABASE = "grantum_test"
 
 
@@ -69,7 +70,7 @@ def start(settings):
         )
 
 
-def configure_database(settings):
+def configure_database(settings, databases):
     with psycopg.connect(
         dbname="postgres",
         user=DB_ADMIN,
@@ -90,7 +91,7 @@ def configure_database(settings):
                         "CREATE ROLE {} LOGIN PASSWORD {} NOSUPERUSER NOCREATEDB NOCREATEROLE"
                     ).format(sql.Identifier(user), sql.Literal(password))
                 )
-        for database in [DATABASE, TEST_DATABASE]:
+        for database in databases:
             exists = conn.execute(
                 "SELECT 1 FROM pg_database WHERE datname = %s", (database,)
             ).fetchone()
@@ -108,7 +109,7 @@ def configure_database(settings):
                     sql.Identifier(database), sql.Identifier(APP)
                 )
             )
-        for database in [DATABASE, TEST_DATABASE]:
+        for database in databases:
             with psycopg.connect(
                 dbname=database,
                 user=MIGRATOR,
@@ -128,7 +129,7 @@ def configure_database(settings):
                 )
 
 
-def setup(bin_path):
+def setup(bin_path, databases):
     if sys.platform != "win32":
         raise SystemExit("This setup command is for the Grantum Windows workstation.")
     private_dir()
@@ -174,7 +175,7 @@ def setup(bin_path):
         finally:
             password_path.unlink(missing_ok=True)
     start(settings)
-    configure_database(settings)
+    configure_database(settings, databases)
 
 
 def environment(settings, database=DATABASE):
@@ -227,12 +228,27 @@ def main():
         ),
     )
     parser.add_argument("--postgres-bin", default="C:/Program Files/PostgreSQL/19/bin")
+    parser.add_argument(
+        "--workspace",
+        action="store_true",
+        help="Use the unseeded grantum_workspace database for setup, migrate, serve or backup.",
+    )
     parser.add_argument("--email")
     parser.add_argument("--staff", action="store_true")
     args = parser.parse_args()
+    if args.workspace and args.command not in {
+        "setup",
+        "migrate",
+        "serve",
+        "backup",
+        "restore-check",
+    }:
+        parser.error("--workspace supports setup, migrate, serve, backup and restore-check.")
+    database = WORKSPACE_DATABASE if args.workspace else DATABASE
     if args.command == "setup":
-        setup(args.postgres_bin)
-        migrate(environment(load()))
+        databases = (WORKSPACE_DATABASE,) if args.workspace else (DATABASE, TEST_DATABASE)
+        setup(args.postgres_bin, databases)
+        migrate(environment(load(), database))
         return
     settings = load()
     if args.command == "start-db":
@@ -241,7 +257,7 @@ def main():
         if pg_control(settings, "status", check=False).returncode == 0:
             pg_control(settings, "stop", "-w", "-m", "fast")
     elif args.command == "migrate":
-        migrate(environment(settings))
+        migrate(environment(settings, database))
     elif args.command == "seed-demo":
         run([sys.executable, "-m", "grantum_api.seed"], env=environment(settings))
     elif args.command == "serve":
@@ -249,14 +265,14 @@ def main():
 
         from grantum_api import create_app
 
-        os.environ.update(environment(settings))
+        os.environ.update(environment(settings, database))
         serve(create_app(), host=DB_HOST, port=API_PORT, threads=4, expose_tracebacks=False)
     elif args.command == "create-local-user":
         create_local_user(settings, args.email, staff=args.staff)
     elif args.command == "backup":
-        backup(settings)
+        backup(settings, database)
     elif args.command == "restore-check":
-        test_restore(settings)
+        test_restore(settings, database)
     elif args.command == "test":
         env = environment(settings, TEST_DATABASE)
         migrate(env)

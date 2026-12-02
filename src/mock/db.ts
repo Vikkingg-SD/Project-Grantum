@@ -2,7 +2,6 @@ import type { GrantDetail } from '@/types/grant';
 import type { ProposalDraft, AuditScan, AwardRecord, AuditEvent } from '@/types/api';
 import { ApiError } from '@/api/client';
 import { mockGrants } from './grants';
-import { seedExportDoc } from './seeds';
 import { DEFAULT_REQUIRED_SECTIONS } from '@/config/constants';
 import { draftConfidenceScore } from '@/utils/scoring';
 import { generateId } from '@/utils/uuid';
@@ -19,16 +18,16 @@ export function getMockGrantDetail(id: string): GrantDetail {
 }
 
 export function getMockDraft(grantId: string): ProposalDraft {
-  const grant = getMockGrantDetail(grantId);
+  getMockGrantDetail(grantId);
   if (!drafts[grantId]) {
     drafts[grantId] = {
       id: `prop-${grantId}`,
       grantId,
-      completedSections: [...DEFAULT_REQUIRED_SECTIONS],
+      completedSections: [],
       requiredSections: [...DEFAULT_REQUIRED_SECTIONS],
-      completionPct: 100,
-      confidenceScore: 100,
-      body: seedExportDoc(grant),
+      completionPct: 0,
+      confidenceScore: 0,
+      body: '',
     };
   }
   return drafts[grantId];

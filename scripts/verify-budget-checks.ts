@@ -15,6 +15,15 @@ const check = (name: string, condition: boolean) => {
 };
 
 async function main() {
+  const emptyAttempt = buildDefaultBudgetRecord('attempt:clean-slot');
+  check(
+    'Given non-primary attempt or project slot When building initial budget Then no CleanWater fixture leaks',
+    emptyAttempt.fundingCap === '' &&
+      emptyAttempt.overheadPctCap === '' &&
+      emptyAttempt.overheadAmount === '' &&
+      emptyAttempt.items.length === 0
+  );
+
   const base = buildDefaultBudgetRecord('slot:project-1:1');
   const starterEval = evaluateWorkSlotBudget(base);
   check(

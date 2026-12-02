@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Platform, View, type TextInput } from 'react-native';
 import { useRouter } from 'expo-router';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ProjectRolePicker } from '@/components/molecules/ProjectRolePicker';
 import {
   ProjectSelectDropdown,
@@ -12,6 +13,13 @@ import {
 } from '@/components/molecules/ProjectDocumentPicker';
 import { ProjectProfileAuditCard } from '@/components/organisms/ProjectProfileAuditCard';
 import { ENV } from '@/config/env';
+import type { DocumentInfo, Member } from '@/connected/api';
+import { useConnectedSession } from '@/connected/ConnectedSessionProvider';
+import {
+  auditConnectedProject,
+  saveConnectedProject,
+  toggleConnectedArchiveProject,
+} from '@/connected/workspaceSync';
 import { ScreenContainer } from '@/components/templates/ScreenContainer';
 import { AppText } from '@/components/atoms/AppText';
 import { AppButton } from '@/components/atoms/AppButton';
@@ -29,6 +37,7 @@ import {
   KNOWN_PROJECT_REGIONS,
   PROFILE_FIELD_DEFINITIONS,
   addVaultDoc,
+  auditProjectProfile,
   canRolePerform,
   computeProfileReadiness,
   hasProfileChanges,
@@ -77,6 +86,8 @@ function ProjectProfileEditor({
 }) {
   const theme = useTheme();
   const router = useRouter();
+  const queryClient = useQueryClient();
+  const { isApiMode, api, session } = useConnectedSession();
   const { mobile, desktop } = useLayoutMetrics();
   const reduceMotion = useReduceMotion();
   const workspace = useWorkspaceStore((state) => state.workspace);
@@ -90,6 +101,10 @@ function ProjectProfileEditor({
   const runProfileAudit = useWorkspaceStore((state) => state.runProfileAudit);
   const toggleArchiveProject = useWorkspaceStore((state) => state.toggleArchiveProject);
   const recordActivity = useProgressStore((state) => state.recordActivity);
+  const [savingRemote, setSavingRemote] = useState(false);
+  const [inviteAccountId, setInviteAccountId] = useState('');
+  const [inviteRole, setInviteRole] = useState<'editor' | 'reviewer' | 'viewer'>('editor');
+  const [memberBusy, setMemberBusy] = useState(false);
 
   const initialProject =
     workspace.projects.find((p) => p.id === initialProjectId) ?? workspace.projects[0];
@@ -178,6 +193,18 @@ function ProjectProfileEditor({
   );
   const currentAuditRecord = profileAudits[editingProjectId];
 
+  const membersQuery = useQuery({
+    queryKey: ['connected', 'members', editingProjectId],
+    queryFn: () => api!.get<Member[]>(`/projects/${encodeURIComponent(editingProjectId)}/members`),
+    enabled: Boolean(isApiMode && api && currentProject),
+  });
+  const docsQuery = useQuery({
+    queryKey: ['connected', 'documents', editingProjectId],
+    queryFn: () =>
+      api!.get<DocumentInfo[]>(`/projects/${encodeURIComponent(editingProjectId)}/documents`),
+    enabled: Boolean(isApiMode && api && currentProject),
+  });
+
   const previewReadiness = useMemo(
     () =>
       computeProfileReadiness(
@@ -265,10 +292,32 @@ function ProjectProfileEditor({
     }
   };
 
-  const handleSaveProfile = () => {
-    if (!canEdit || !unsaved || !name.trim()) return;
+  const handleSaveProfile = async () => {
+    if (!canEdit || !unsaved || !name.trim() || savingRemote) return;
+    const cleanSummary = summary.trim() || 'Updated project profile details';
+    if (isApiMode && api && session) {
+      setSavingRemote(true);
+      setError('');
+      try {
+        const saved = await saveConnectedProject(api, session, queryClient, {
+          projectId: currentProject?.id,
+          isNew: !currentProject,
+          name,
+          kind,
+          summary: cleanSummary,
+          fields,
+        });
+        setEditingProjectId(saved.id);
+        setSummary('');
+        setNotice('Profile saved. Linked applications can now review these updates.');
+      } catch (e) {
+        setError(e instanceof Error ? e.message : 'Unable to save project profile');
+      } finally {
+        setSavingRemote(false);
+      }
+      return;
+    }
     try {
-      const cleanSummary = summary.trim() || 'Updated project profile details';
       saveProjectProfile({
         projectId: editingProjectId,
         name,
@@ -291,15 +340,35 @@ function ProjectProfileEditor({
     }
   };
 
-  const handleRunAudit = () => {
-    if (!canReview) return;
+  const handleRunAudit = async () => {
+    if (!canReview || savingRemote) return;
     try {
-      const record = runProfileAudit({
-        projectId: editingProjectId,
-        name: name || 'Untitled project',
-        kind,
-        fields,
-      });
+      let record;
+      if (isApiMode && api && session && currentProject) {
+        const draftAudit = auditProjectProfile({
+          projectId: currentProject.id,
+          revisionId: currentProject.currentRevisionId,
+          name: name || 'Untitled project',
+          kind,
+          fields,
+          actor: nickname || session.displayName || 'Founder Lead',
+          auditedAt: new Date().toISOString(),
+        });
+        setSavingRemote(true);
+        try {
+          await auditConnectedProject(api, session, queryClient, currentProject.id, draftAudit);
+          record = draftAudit;
+        } finally {
+          setSavingRemote(false);
+        }
+      } else {
+        record = runProfileAudit({
+          projectId: editingProjectId,
+          name: name || 'Untitled project',
+          kind,
+          fields,
+        });
+      }
       if (activeSlotForProject) {
         recordActivity(applicationWorkKey(workspace, activeSlotForProject), {
           actor: nickname || 'Founder Lead',
@@ -316,6 +385,47 @@ function ProjectProfileEditor({
       );
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to audit project profile');
+    }
+  };
+
+  const handleAddMember = async () => {
+    if (!isApiMode || !api || !currentProject || memberBusy) return;
+    const cleanId = inviteAccountId.trim();
+    if (!cleanId) {
+      setError('Enter the collaborator Account UUID.');
+      return;
+    }
+    setMemberBusy(true);
+    setError('');
+    try {
+      await api.post<Member>(`/projects/${encodeURIComponent(currentProject.id)}/members`, {
+        accountId: cleanId,
+        role: inviteRole,
+      });
+      setInviteAccountId('');
+      await membersQuery.refetch();
+      setNotice(`Added collaborator as ${inviteRole}.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Unable to add project member.');
+    } finally {
+      setMemberBusy(false);
+    }
+  };
+
+  const handleRemoveMember = async (memberId: string) => {
+    if (!isApiMode || !api || !currentProject || memberBusy) return;
+    setMemberBusy(true);
+    setError('');
+    try {
+      await api.remove(
+        `/projects/${encodeURIComponent(currentProject.id)}/members/${encodeURIComponent(memberId)}`
+      );
+      await membersQuery.refetch();
+      setNotice('Collaborator removed.');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Unable to remove project member.');
+    } finally {
+      setMemberBusy(false);
     }
   };
 
@@ -455,21 +565,73 @@ function ProjectProfileEditor({
               style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}
             >
               <AppText variant="h3">Project team</AppText>
-              <AppText>{nickname} · You</AppText>
-              <ProjectRolePicker
-                name={nickname}
-                role={editingRole}
-                disabled={!currentProject || ENV.DATA_SOURCE !== 'mock'}
-                onChange={(role) => {
-                  setProjectRole(editingProjectId, role);
-                  setNotice(`Project access changed to ${role}.`);
-                }}
-              />
-              {ENV.DATA_SOURCE !== 'mock' ? (
-                <AppText variant="caption" color="muted">
-                  Team membership and role changes require your connected service.
-                </AppText>
-              ) : null}
+              {isApiMode && api && currentProject ? (
+                <>
+                  {(membersQuery.data ?? []).map((member) => (
+                    <View key={member.id} style={styles.rowBetween}>
+                      <AppText>
+                        {member.displayName} · {member.role}
+                      </AppText>
+                      {editingRole === 'owner' && member.role !== 'owner' ? (
+                        <AppButton
+                          size="sm"
+                          variant="outline"
+                          label="Remove"
+                          disabled={memberBusy}
+                          onPress={() => void handleRemoveMember(member.id)}
+                        />
+                      ) : null}
+                    </View>
+                  ))}
+                  {editingRole === 'owner' ? (
+                    <>
+                      <AppInput
+                        label="Collaborator Account ID"
+                        placeholder="Account UUID"
+                        value={inviteAccountId}
+                        onChangeText={setInviteAccountId}
+                      />
+                      <View style={styles.rowWrap}>
+                        {(['editor', 'reviewer', 'viewer'] as const).map((choice) => (
+                          <AppButton
+                            key={choice}
+                            size="sm"
+                            variant="outline"
+                            label={choice}
+                            selected={inviteRole === choice}
+                            onPress={() => setInviteRole(choice)}
+                          />
+                        ))}
+                      </View>
+                      <AppButton
+                        size="sm"
+                        label="Add member"
+                        isLoading={memberBusy}
+                        disabled={!inviteAccountId.trim()}
+                        onPress={() => void handleAddMember()}
+                      />
+                    </>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  <AppText>{nickname} · You</AppText>
+                  <ProjectRolePicker
+                    name={nickname}
+                    role={editingRole}
+                    disabled={!currentProject || ENV.DATA_SOURCE !== 'mock'}
+                    onChange={(role) => {
+                      setProjectRole(editingProjectId, role);
+                      setNotice(`Project access changed to ${role}.`);
+                    }}
+                  />
+                  {ENV.DATA_SOURCE !== 'mock' ? (
+                    <AppText variant="caption" color="muted">
+                      Team membership and role changes require your connected service.
+                    </AppText>
+                  ) : null}
+                </>
+              )}
             </View>
           </View>
 
@@ -594,6 +756,17 @@ function ProjectProfileEditor({
                     ...prev,
                     vaultDocs: removeVaultDoc(prev.vaultDocs, docName),
                   }));
+                  if (isApiMode && api && currentProject) {
+                    const matched = (docsQuery.data ?? []).find((d) => d.name === docName);
+                    if (matched) {
+                      void api
+                        .remove(
+                          `/projects/${encodeURIComponent(currentProject.id)}/documents/${encodeURIComponent(matched.id)}`
+                        )
+                        .then(() => docsQuery.refetch())
+                        .catch(() => {});
+                    }
+                  }
                 }}
               />
             </View>
@@ -616,8 +789,9 @@ function ProjectProfileEditor({
                   <AppButton
                     label="Save profile"
                     variant="primary"
-                    disabled={!canEdit || !unsaved || !name.trim()}
-                    onPress={handleSaveProfile}
+                    isLoading={savingRemote}
+                    disabled={!canEdit || !unsaved || !name.trim() || savingRemote}
+                    onPress={() => void handleSaveProfile()}
                   />
                 </View>
               </View>
@@ -633,8 +807,31 @@ function ProjectProfileEditor({
                       currentProject.archivedAt ? 'Restore Project Slot' : 'Archive Project Slot'
                     }
                     variant="outline"
-                    disabled={!canManageProject}
+                    disabled={!canManageProject || savingRemote}
                     onPress={() => {
+                      if (isApiMode && api && session) {
+                        setSavingRemote(true);
+                        void toggleConnectedArchiveProject(
+                          api,
+                          session,
+                          queryClient,
+                          currentProject.id,
+                          !currentProject.archivedAt
+                        )
+                          .then((updated) => {
+                            setError('');
+                            setNotice(
+                              updated.archived ? 'Project slot archived.' : 'Project slot restored.'
+                            );
+                          })
+                          .catch((e: unknown) => {
+                            setError(
+                              e instanceof Error ? e.message : 'Unable to update project slot'
+                            );
+                          })
+                          .finally(() => setSavingRemote(false));
+                        return;
+                      }
                       try {
                         toggleArchiveProject(currentProject.id);
                         setError('');
@@ -660,7 +857,7 @@ function ProjectProfileEditor({
               canEdit={canEdit}
               canReview={canReview}
               projectSaved={Boolean(currentProject)}
-              onRunAudit={handleRunAudit}
+              onRunAudit={() => void handleRunAudit()}
               onFixField={focusField}
               onOpenApplicationAudit={
                 activeSlotForProject

@@ -1,6 +1,6 @@
 import json
 from base64 import b64encode
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import lru_cache
 from hashlib import sha256
 from io import BytesIO
@@ -24,10 +24,11 @@ from .contracts import (
     BountyReview,
     ExportPayload,
     LinkVerifyPayload,
+    OpportunityPayload,
     TextDocument,
 )
 from .link_verifier import verify_public_source_url
-from .models import Audit, Bounty, Document, Notice, new_id
+from .models import Audit, Bounty, Document, Notice, Opportunity, new_id
 from .requests import (
     account,
     attempt_access,
@@ -44,6 +45,13 @@ from .requests import (
 routes = Blueprint("services", __name__)
 
 
+def _iso_utc(value):
+    if value is None:
+        return None
+    aware = value if value.tzinfo else value.replace(tzinfo=UTC)
+    return aware.astimezone(UTC).isoformat()
+
+
 def bounty_view(record):
     return {
         "id": record.id,
@@ -56,6 +64,10 @@ def bounty_view(record):
         "status": record.status,
         "reviewNote": record.review_note,
         "version": record.version,
+        "linkConfirmed": bool(record.link_confirmed),
+        "priorityTag": record.priority_tag or "#medium-priority",
+        "createdAt": _iso_utc(record.created_at),
+        "submittedAt": _iso_utc(record.submitted_at),
     }
 
 
@@ -95,6 +107,7 @@ def submit_bounty():
         payload.title, payload.url, payload.note, payload.region, payload.prizePool, payload.mission
     )
     status = "draft" if payload.mode == "draft" else "pending"
+    submitted_at = datetime.now(UTC) if status == "pending" else None
     inserted = g.db.scalar(
         insert(Bounty)
         .values(
@@ -109,6 +122,9 @@ def submit_bounty():
             mission=payload.mission,
             note=payload.note,
             status=status,
+            link_confirmed=bool(payload.linkConfirmed),
+            priority_tag=payload.priorityTag or "#medium-priority",
+            submitted_at=submitted_at,
         )
         .on_conflict_do_nothing(constraint="uq_bounty_request")
         .returning(Bounty.id)
@@ -173,8 +189,11 @@ def resubmit_bounty(bounty_id):
         record.prize_pool,
         record.mission,
     ) = details
+    record.link_confirmed = bool(payload.linkConfirmed)
+    record.priority_tag = payload.priorityTag or "#medium-priority"
     if payload.submit:
         record.status = "pending"
+        record.submitted_at = datetime.now(UTC)
     record.version += 1
     return bounty_view(record)
 
@@ -247,6 +266,7 @@ def notices():
         {
             "id": notice.id,
             "message": notice.message,
+            "destination": notice.destination,
             "read": notice.read,
             "createdAt": notice.created_at.isoformat(),
         }
@@ -257,6 +277,84 @@ def notices():
         limit,
         lambda item: encode_cursor(item["createdAt"], item["id"]),
     )
+
+
+def _opportunity_view(grant):
+    return {
+        "id": grant.id,
+        "title": grant.title,
+        "funder": grant.funder,
+        "deadline": grant.deadline,
+        "amount": grant.amount,
+        "region": grant.region,
+        "summary": grant.summary,
+        "category": grant.category,
+        "stage": grant.stage or "",
+        "participation": grant.participation or "",
+        "teamSize": grant.team_size or "",
+        "requirements": grant.requirements,
+        "eligibilityCriteria": grant.eligibility_criteria or [],
+    }
+
+
+@routes.post("/staff/grants")
+def create_staff_grant():
+    staff()
+    payload = parse(OpportunityPayload)
+    if g.db.get(Opportunity, payload.id):
+        abort(409, "An opportunity with this identifier already exists.")
+    record_obj = Opportunity(
+        id=payload.id,
+        title=payload.title,
+        funder=payload.funder,
+        deadline=payload.deadline,
+        amount=payload.amount,
+        region=payload.region,
+        category=payload.category,
+        stage=payload.stage,
+        participation=payload.participation,
+        team_size=payload.teamSize,
+        summary=payload.summary,
+        requirements=list(payload.requirements),
+        eligibility_criteria=list(payload.eligibilityCriteria),
+    )
+    g.db.add(record_obj)
+    g.db.flush()
+    return _opportunity_view(record_obj), 201
+
+
+@routes.patch("/staff/grants/<grant_id>")
+def update_staff_grant(grant_id):
+    staff()
+    record_obj = g.db.get(Opportunity, grant_id) if len(grant_id) <= 64 else None
+    if not record_obj:
+        abort(404, "This opportunity is unavailable.")
+    payload = parse(OpportunityPayload)
+    if payload.id != record_obj.id:
+        abort(422, "Opportunity ID cannot be changed.")
+    record_obj.title = payload.title
+    record_obj.funder = payload.funder
+    record_obj.deadline = payload.deadline
+    record_obj.amount = payload.amount
+    record_obj.region = payload.region
+    record_obj.category = payload.category
+    record_obj.stage = payload.stage
+    record_obj.participation = payload.participation
+    record_obj.team_size = payload.teamSize
+    record_obj.summary = payload.summary
+    record_obj.requirements = list(payload.requirements)
+    record_obj.eligibility_criteria = list(payload.eligibilityCriteria)
+    return _opportunity_view(record_obj)
+
+
+@routes.delete("/staff/grants/<grant_id>")
+def delete_staff_grant(grant_id):
+    staff()
+    record_obj = g.db.get(Opportunity, grant_id) if len(grant_id) <= 64 else None
+    if not record_obj:
+        abort(404, "This opportunity is unavailable.")
+    g.db.delete(record_obj)
+    return "", 204
 
 
 @routes.post("/notifications/<notice_id>/read")
@@ -362,6 +460,19 @@ def build_export(attempt, fmt):
     else:
         parts = [f"# {attempt.title}", outputs_line]
         parts.extend(f"## {title}\n\n{body}" for title, body in sections)
+        meta = attempt.workbench_meta or {}
+        if meta.get("pitchSlides"):
+            slide_lines = "\n".join(
+                f"### {s.get('title', 'Slide')}\n{s.get('bulletPoints', '')}"
+                for s in meta["pitchSlides"]
+            )
+            parts.append(f"## Pitch Deck Outline\n\n{slide_lines}")
+        if meta.get("requirementMappings"):
+            req_lines = "\n".join(
+                f"- {m.get('requirement', '')} ({m.get('reviewStatus', 'drafting')})"
+                for m in meta["requirementMappings"]
+            )
+            parts.append(f"## Requirement Compliance Annex\n\n{req_lines}")
         if attempt.budget:
             budget_lines = "\n".join(
                 f"- {line['name']}: {line['currency']} {line['amountMinor'] / 100:.2f}"

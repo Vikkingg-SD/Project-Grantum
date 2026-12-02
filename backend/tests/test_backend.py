@@ -98,8 +98,10 @@ def update_account(subject, *, staff=False, suspended=False):
 
 def test_health_and_exact_cors(app):
     with app.test_client() as client:
-        assert client.get("/healthz").status_code == 200
-        assert client.get("/readyz").status_code == 200
+        for route in ("/health", "/healthz"):
+            assert client.get(route).json == {"status": "ok"}
+        for route in ("/ready", "/readyz"):
+            assert client.get(route).json == {"status": "ready"}
         allowed = client.get("/api/v1/grants", headers={"Origin": "http://localhost:8081"})
         assert allowed.headers["Access-Control-Allow-Origin"] == "http://localhost:8081"
         assert allowed.headers["Cache-Control"] == "no-store"

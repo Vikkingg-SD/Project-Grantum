@@ -12,7 +12,7 @@ from .auth import firebase_app_for, firebase_verifier
 from .config import Settings
 from .rate_limit import SlidingWindowLimiter
 
-EXPECTED_SCHEMA_REVISION = "0008"
+EXPECTED_SCHEMA_REVISION = "0009"
 
 
 def create_app(settings=None, *, test_verifier=None):
@@ -53,7 +53,7 @@ def create_app(settings=None, *, test_verifier=None):
     @app.before_request
     def open_request():
         g.request_id = uuid4().hex
-        if request.method != "OPTIONS" and request.path != "/healthz":
+        if request.method != "OPTIONS" and request.endpoint != "live":
             enforce_rate_limit(f"ip:{request.remote_addr or 'unknown'}")
         g.db = sessions()
 
@@ -106,10 +106,12 @@ def create_app(settings=None, *, test_verifier=None):
         app.logger.error("Database operation failed for request %s", g.get("request_id"))
         return error(503, "The database is temporarily unavailable.")
 
+    @app.get("/health")
     @app.get("/healthz")
     def live():
         return {"status": "ok"}
 
+    @app.get("/ready")
     @app.get("/readyz")
     def ready():
         revision = g.db.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
@@ -136,6 +138,11 @@ def create_app(settings=None, *, test_verifier=None):
             "accountExport": True,
             "accountDeletion": True,
             "cursorPagination": True,
+            "standaloneAttempts": True,
+            "fullProjectDossier": True,
+            "profileAudit": True,
+            "staffCatalogManagement": True,
+            "extendedOpportunityFacets": True,
         }
 
     from .attempts import routes as attempt_routes

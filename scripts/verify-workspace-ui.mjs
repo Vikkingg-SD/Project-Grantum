@@ -305,7 +305,7 @@ try {
       await expect(page.getByRole('button', { name: /^My Works \(/ })).toHaveCount(0);
       await page.getByRole('button', { name: 'Switch project / application', exact: true }).click();
       await expect(
-        page.getByRole('button', { name: 'Switch project: Saved workspace project', exact: true })
+        page.getByRole('button', { name: 'Saved workspace project. Switch project', exact: true })
       ).toBeVisible();
       await expect(
         page.getByRole('button', { name: 'Start another attempt', exact: true })

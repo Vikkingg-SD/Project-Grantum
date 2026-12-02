@@ -6,6 +6,7 @@ import {
   type UseMutationOptions,
 } from '@tanstack/react-query';
 import { getDataSource } from '../dataSource';
+import { ENV } from '@/config/env';
 import type { ProposalDraft, SectionMutation, SectionState, DataSource } from '@/types/api';
 import { queryKeys } from '../queryKeys';
 import { applySectionMutation } from '@/utils/scoring';
@@ -30,7 +31,8 @@ export function useProposalDraft(grantId: string, slotKey?: string) {
       return ds.getProposalDraft(grantId);
     },
     enabled: Boolean(grantId),
-    select: slotKey?.startsWith('attempt:') ? emptyAttemptDraft : undefined,
+    select:
+      ENV.DATA_SOURCE === 'mock' && slotKey?.startsWith('attempt:') ? emptyAttemptDraft : undefined,
   });
 }
 

@@ -266,7 +266,7 @@ export function DiscoveryPane({
               <PressableBadge
                 label={`${activeDraft.grantTitle || activeDraft.title} · ${activeDraft.completionPct}% done`}
                 actionLabel="Continue chosen application"
-                onPress={() => openAttempt(activeDraft.id, activeDraft.grantId)}
+                onPress={() => openAttempt(activeDraft.id, activeDraft.grantId ?? '')}
                 variant={matchTier(activeDraft.completionPct)}
               />
             )}
@@ -419,7 +419,7 @@ function OpportunityDetails({
     });
     pendingKey.current = null;
     await cache.invalidateQueries({ queryKey: scope });
-    openAttempt(created.id, created.grantId);
+    openAttempt(created.id, created.grantId ?? '');
   }
 
   const comparison =

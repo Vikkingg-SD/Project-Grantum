@@ -36,6 +36,8 @@ class Account(Base):
     suspended: Mapped[bool] = mapped_column(Boolean, default=False)
     staff: Mapped[bool] = mapped_column(Boolean, default=False)
     analytics_opt_in: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    digest_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    preferences: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
 
 
 class Project(Base):
@@ -53,10 +55,13 @@ class Project(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     name: Mapped[str] = mapped_column(String(120))
     description: Mapped[str] = mapped_column(Text, default="")
-    region: Mapped[str] = mapped_column(String(120), default="")
+    region: Mapped[str] = mapped_column(String(500), default="")
     legal_entity: Mapped[str] = mapped_column(String(120), default="")
-    project_type: Mapped[str | None] = mapped_column(String(12))
+    project_type: Mapped[str | None] = mapped_column(String(24))
+    dossier: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
     archived: Mapped[bool] = mapped_column(Boolean, default=False)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    profile_audit: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     version: Mapped[int] = mapped_column(Integer, default=1)
 
 
@@ -91,8 +96,12 @@ class Opportunity(Base):
     amount: Mapped[str] = mapped_column(String(80))
     region: Mapped[str] = mapped_column(String(120))
     category: Mapped[str] = mapped_column(String(80))
+    stage: Mapped[str] = mapped_column(String(48), default="", server_default="")
+    participation: Mapped[str] = mapped_column(String(48), default="", server_default="")
+    team_size: Mapped[str] = mapped_column(String(32), default="", server_default="")
     summary: Mapped[str] = mapped_column(Text)
     requirements: Mapped[list] = mapped_column(JSONB)
+    eligibility_criteria: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
 
 
 class Attempt(Base):
@@ -110,18 +119,22 @@ class Attempt(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
-    grant_id: Mapped[str] = mapped_column(ForeignKey("opportunities.id"))
+    grant_id: Mapped[str | None] = mapped_column(ForeignKey("opportunities.id"), nullable=True)
     request_key: Mapped[str] = mapped_column(String(36))
     status: Mapped[str] = mapped_column(String(12), default="drafting")
     version: Mapped[int] = mapped_column(Integer, default=1)
     profile_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     title: Mapped[str] = mapped_column(String(120))
+    template_kind: Mapped[str] = mapped_column(String(24), default="grant", server_default="grant")
+    template_applied: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    removed_catalog_sections: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
     sections: Mapped[list] = mapped_column(JSONB)
     budget: Mapped[list] = mapped_column(JSONB, default=list)
     outputs: Mapped[list] = mapped_column(
         JSONB, default=lambda: ["application"], server_default='["application"]'
     )
     export_narrative: Mapped[str] = mapped_column(Text, default="", server_default="")
+    workbench_meta: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
     receipt: Mapped[str | None] = mapped_column(String(500))
     decision_reference: Mapped[str | None] = mapped_column(String(500))
     updated_at: Mapped[datetime] = mapped_column(
@@ -157,6 +170,8 @@ class Revision(Base):
     attempt_id: Mapped[str] = mapped_column(ForeignKey("attempts.id"), primary_key=True)
     version: Mapped[int] = mapped_column(Integer, primary_key=True)
     actor_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"))
+    summary: Mapped[str] = mapped_column(String(240), default="", server_default="")
+    author_name: Mapped[str] = mapped_column(String(120), default="", server_default="")
     snapshot: Mapped[dict] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -200,6 +215,12 @@ class Bounty(Base):
     review_note: Mapped[str | None] = mapped_column(String(500))
     version: Mapped[int] = mapped_column(Integer, server_default="1")
     creation_hash: Mapped[str | None] = mapped_column(String(64))
+    link_confirmed: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    priority_tag: Mapped[str] = mapped_column(
+        String(32), default="#medium-priority", server_default="#medium-priority"
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Notice(Base):
@@ -208,6 +229,7 @@ class Notice(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), index=True)
     message: Mapped[str] = mapped_column(String(300))
+    destination: Mapped[str | None] = mapped_column(String(240), nullable=True)
     read: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

@@ -46,6 +46,28 @@ WORKPLAN_TASKS = (
     ("submission", "Record official submission receipt", "Progress Tracking"),
 )
 WORKPLAN_MAP = {key: (title, tab) for key, title, tab in WORKPLAN_TASKS}
+STANDALONE_TEMPLATES = {
+    "grant": ("Project summary", "Objectives", "Delivery plan", "Budget"),
+    "startup": ("Problem", "Solution", "Market", "Business model"),
+    "rd": (
+        "Hypothesis & novelty",
+        "Tech stack",
+        "Methodology",
+        "Validation & TRL",
+        "IP & commercialization",
+        "Budget",
+        "Risk & safety",
+    ),
+    "social": ("Community need", "Beneficiaries", "Activities", "Impact"),
+    "invention": ("Problem", "Novelty", "Technical approach", "Validation"),
+    "other": ("Overview", "Goals", "Plan", "Resources"),
+}
+
+
+def _active_required_sections(attempt, grant):
+    if grant is None or attempt.template_applied or (attempt.removed_catalog_sections or []):
+        return [section["name"] for section in attempt.sections]
+    return grant.requirements
 
 
 def draft_snapshot(attempt):
@@ -56,6 +78,10 @@ def draft_snapshot(attempt):
         "outputs": attempt.outputs or ["application"],
         "exportNarrative": attempt.export_narrative or "",
         "profileVersion": attempt.profile_version,
+        "templateKind": attempt.template_kind or "grant",
+        "templateApplied": bool(attempt.template_applied),
+        "removedCatalogSections": attempt.removed_catalog_sections or [],
+        "workbenchMeta": attempt.workbench_meta or {},
         "status": attempt.status,
         "receipt": attempt.receipt,
         "decisionReference": attempt.decision_reference,
@@ -66,13 +92,13 @@ def attempt_view(attempt, grant, role):
     completed = {
         section["name"].casefold() for section in attempt.sections if section["text"].strip()
     }
-    required = grant.requirements
+    required = _active_required_sections(attempt, grant)
     done = sum(name.casefold() in completed for name in required)
     return {
         "id": attempt.id,
         "projectId": attempt.project_id,
         "grantId": attempt.grant_id,
-        "grantTitle": grant.title,
+        "grantTitle": grant.title if grant else "Standalone preparation draft",
         "role": role,
         "version": attempt.version,
         "requirements": required,
@@ -82,13 +108,15 @@ def attempt_view(attempt, grant, role):
     }
 
 
-def write_revision(attempt, actor):
+def write_revision(attempt, actor, summary=""):
     attempt.updated_at = datetime.now(UTC)
     g.db.add(
         Revision(
             attempt_id=attempt.id,
             version=attempt.version,
             actor_id=actor.id,
+            summary=(summary or "").strip()[:240],
+            author_name=actor.display_name[:120],
             snapshot=draft_snapshot(attempt),
         )
     )
@@ -108,7 +136,7 @@ def attempts():
     limit, cursor = pagination_args(default_limit=100, max_limit=100)
     query = (
         select(Attempt, Opportunity, Membership.role)
-        .join(Opportunity, Opportunity.id == Attempt.grant_id)
+        .outerjoin(Opportunity, Opportunity.id == Attempt.grant_id)
         .join(Membership, Membership.project_id == Attempt.project_id)
         .where(Membership.account_id == actor.id)
     )
@@ -136,19 +164,28 @@ def create_attempt():
     actor = account()
     body = parse(AttemptPayload)
     project, role = project_access(str(body.projectId), actor, roles=EDIT, lock=True)
-    grant = g.db.get(Opportunity, body.grantId)
-    if not grant:
-        abort(404, "This opportunity is unavailable.")
+    grant = None
+    if body.grantId is not None:
+        grant = g.db.get(Opportunity, body.grantId)
+        if not grant:
+            abort(404, "This opportunity is unavailable.")
+        initial_sections = [{"name": name, "text": ""} for name in grant.requirements]
+    elif body.sections:
+        initial_sections = [item.model_dump(exclude_none=True) for item in body.sections]
+    else:
+        preset = STANDALONE_TEMPLATES.get(body.templateKind.lower(), STANDALONE_TEMPLATES["grant"])
+        initial_sections = [{"name": name, "text": ""} for name in preset]
     attempt_id = g.db.scalar(
         insert(Attempt)
         .values(
             id=new_id(),
             project_id=project.id,
-            grant_id=grant.id,
+            grant_id=grant.id if grant else None,
             request_key=str(body.requestKey),
             profile_version=project.version,
             title=body.title,
-            sections=[{"name": name, "text": ""} for name in grant.requirements],
+            template_kind=body.templateKind,
+            sections=initial_sections,
             outputs=["application"],
             export_narrative="",
         )
@@ -157,7 +194,7 @@ def create_attempt():
     )
     if attempt_id:
         attempt = g.db.get(Attempt, attempt_id)
-        write_revision(attempt, actor)
+        write_revision(attempt, actor, "Initial draft")
         record(actor, "attempt_created")
         return attempt_view(attempt, grant, role), 201
     attempt = g.db.scalar(
@@ -166,7 +203,8 @@ def create_attempt():
         )
     )
     first = g.db.get(Revision, (attempt.id, 1))
-    if attempt.grant_id != grant.id or first.snapshot["title"] != body.title:
+    target_grant_id = grant.id if grant else None
+    if attempt.grant_id != target_grant_id or first.snapshot["title"] != body.title:
         abort(409, "This request was already used for a different attempt.")
     return attempt_view(attempt, grant, role)
 
@@ -174,7 +212,8 @@ def create_attempt():
 @routes.get("/attempts/<attempt_id>")
 def attempt_detail(attempt_id):
     attempt, role = attempt_access(attempt_id, account())
-    return attempt_view(attempt, g.db.get(Opportunity, attempt.grant_id), role)
+    grant = g.db.get(Opportunity, attempt.grant_id) if attempt.grant_id else None
+    return attempt_view(attempt, grant, role)
 
 
 @routes.patch("/attempts/<attempt_id>")
@@ -185,17 +224,31 @@ def save_attempt(attempt_id):
     require_version(attempt, payload.version)
     if attempt.status not in WORKING:
         abort(409, "Reopen the attempt before editing it.")
-    grant = g.db.get(Opportunity, attempt.grant_id)
-    names = {entry.name.casefold() for entry in payload.sections}
-    if any(name.casefold() not in names for name in grant.requirements):
-        abort(422, "Keep the required opportunity sections in this attempt.")
+    grant = g.db.get(Opportunity, attempt.grant_id) if attempt.grant_id else None
+    next_template_applied = (
+        payload.templateApplied
+        if payload.templateApplied is not None
+        else bool(attempt.template_applied)
+    )
+    next_removed = (
+        payload.removedCatalogSections
+        if payload.removedCatalogSections is not None
+        else (attempt.removed_catalog_sections or [])
+    )
+    if grant is not None and not next_template_applied and payload.removedCatalogSections is None:
+        names = {entry.name.casefold() for entry in payload.sections}
+        if any(name.casefold() not in names for name in grant.requirements):
+            abort(422, "Keep the required opportunity sections in this attempt.")
     if payload.profileVersion is not None and not g.db.get(
         ProjectRevision, (attempt.project_id, payload.profileVersion)
     ):
         abort(422, "Select an existing project profile revision.")
+    next_meta = dict(attempt.workbench_meta or {})
+    if payload.workbenchMeta is not None:
+        next_meta.update(payload.workbenchMeta.model_dump(exclude_none=True))
     changes = {
         "title": payload.title,
-        "sections": [item.model_dump() for item in payload.sections],
+        "sections": [item.model_dump(exclude_none=True) for item in payload.sections],
         "budget": [item.model_dump() for item in payload.budget],
         "outputs": list(payload.outputs),
         "export_narrative": payload.exportNarrative,
@@ -204,12 +257,16 @@ def save_attempt(attempt_id):
             if payload.profileVersion is not None
             else attempt.profile_version
         ),
+        "template_kind": payload.templateKind or attempt.template_kind,
+        "template_applied": next_template_applied,
+        "removed_catalog_sections": next_removed,
+        "workbench_meta": next_meta,
     }
     if any(getattr(attempt, key) != value for key, value in changes.items()):
         for key, value in changes.items():
             setattr(attempt, key, value)
         attempt.version += 1
-        write_revision(attempt, actor)
+        write_revision(attempt, actor, payload.commitSummary)
         invalidate_verified_tasks(attempt.id)
     return attempt_view(attempt, grant, role)
 
@@ -228,6 +285,9 @@ def revisions(attempt_id):
             "version": entry.version,
             "createdAt": entry.created_at.isoformat(),
             "status": entry.snapshot["status"],
+            "summary": entry.summary,
+            "authorName": entry.author_name,
+            "snapshot": entry.snapshot,
         }
         for entry in entries
     ]
@@ -249,12 +309,17 @@ def restore_revision(attempt_id, version):
         setattr(attempt, key, entry.snapshot[key])
     attempt.outputs = entry.snapshot.get("outputs") or ["application"]
     attempt.export_narrative = entry.snapshot.get("exportNarrative", "")
+    attempt.template_kind = entry.snapshot.get("templateKind", attempt.template_kind)
+    attempt.template_applied = bool(entry.snapshot.get("templateApplied", False))
+    attempt.removed_catalog_sections = entry.snapshot.get("removedCatalogSections", [])
+    attempt.workbench_meta = entry.snapshot.get("workbenchMeta", {})
     if entry.snapshot.get("profileVersion") is not None:
         attempt.profile_version = entry.snapshot["profileVersion"]
     attempt.version += 1
-    write_revision(attempt, actor)
+    write_revision(attempt, actor, f"Restored revision v{version}")
     invalidate_verified_tasks(attempt.id)
-    return attempt_view(attempt, g.db.get(Opportunity, attempt.grant_id), role)
+    grant = g.db.get(Opportunity, attempt.grant_id) if attempt.grant_id else None
+    return attempt_view(attempt, grant, role)
 
 
 def audit_view(audit, version):
@@ -290,16 +355,13 @@ def run_audit(attempt_id):
     )
     if entry:
         return audit_view(entry, attempt.version)
-    grant = g.db.get(Opportunity, attempt.grant_id)
+    grant = g.db.get(Opportunity, attempt.grant_id) if attempt.grant_id else None
+    required = _active_required_sections(attempt, grant)
     authored = {
         section["name"].casefold() for section in attempt.sections if section["text"].strip()
     }
-    missing = [name for name in grant.requirements if name.casefold() not in authored]
-    score = (
-        0
-        if not grant.requirements
-        else round(100 * (len(grant.requirements) - len(missing)) / len(grant.requirements))
-    )
+    missing = [name for name in required if name.casefold() not in authored]
+    score = 0 if not required else round(100 * (len(required) - len(missing)) / len(required))
     entry = Audit(attempt_id=attempt.id, version=attempt.version, score=score, missing=missing)
     g.db.add(entry)
     g.db.flush()
@@ -310,7 +372,7 @@ def task_auto_completion(attempt, grant):
     completed = {
         section["name"].casefold() for section in attempt.sections if section["text"].strip()
     }
-    required = grant.requirements
+    required = _active_required_sections(attempt, grant)
     sections_pct = (
         round(100 * sum(n.casefold() in completed for n in required) / len(required))
         if required
@@ -320,10 +382,12 @@ def task_auto_completion(attempt, grant):
         select(Audit).where(Audit.attempt_id == attempt.id, Audit.version == attempt.version)
     )
     audit_pct = 100 if audit and audit.score >= 85 else (audit.score if audit else 0)
+    budget_meta = (attempt.workbench_meta or {}).get("budgetConfig") or {}
+    has_budget = bool(attempt.budget) or bool(budget_meta.get("items"))
     return {
         "sections": sections_pct,
         "audit": audit_pct,
-        "budget": 100 if attempt.budget else 0,
+        "budget": 100 if has_budget else 0,
         "export": 100 if audit and audit.score >= 85 else 0,
         "submission": 100 if attempt.status in LOCKED_STATUSES else 0,
     }
@@ -359,7 +423,8 @@ def build_workplan_tasks(attempt, grant):
 @routes.get("/attempts/<attempt_id>/tasks")
 def list_tasks(attempt_id):
     attempt, _ = attempt_access(attempt_id, account())
-    return build_workplan_tasks(attempt, g.db.get(Opportunity, attempt.grant_id))
+    grant = g.db.get(Opportunity, attempt.grant_id) if attempt.grant_id else None
+    return build_workplan_tasks(attempt, grant)
 
 
 @routes.post("/attempts/<attempt_id>/tasks/<task_key>")
@@ -371,18 +436,18 @@ def update_task(attempt_id, task_key):
     if attempt.status in LOCKED_STATUSES:
         abort(409, "Submitted applications have locked workplan tasks.")
     payload = parse(TaskUpdate)
+    grant = g.db.get(Opportunity, attempt.grant_id) if attempt.grant_id else None
     if payload.status == "verified":
         if role not in (EDIT | REVIEW):
             abort(403, "Your project role cannot verify workplan tasks.")
-        grant = g.db.get(Opportunity, attempt.grant_id)
         if task_auto_completion(attempt, grant)[task_key] != 100:
             abort(422, "Complete this item to 100% before verifying it.")
+    elif payload.status == "open":
+        if role not in (EDIT | REVIEW):
+            abort(403, "Your project role cannot reopen workplan tasks.")
     else:
         if role not in REVIEW:
-            abort(
-                403, "Only project owners and reviewers can manually mark or reopen workplan tasks."
-            )
-        grant = g.db.get(Opportunity, attempt.grant_id)
+            abort(403, "Only project owners and reviewers can manually mark workplan tasks done.")
     now = datetime.now(UTC)
     g.db.execute(
         insert(AttemptTask)
@@ -414,14 +479,14 @@ def update_status(attempt_id):
     actor = staff() if payload.status in {"awarded", "declined"} else account()
     attempt, role = attempt_access(attempt_id, actor, lock=True)
     require_version(attempt, payload.version)
-    grant = g.db.get(Opportunity, attempt.grant_id)
+    grant = g.db.get(Opportunity, attempt.grant_id) if attempt.grant_id else None
     old, new = attempt.status, payload.status
     permitted = {
         ("drafting", "review"): EDIT,
         ("drafting", "ready"): REVIEW,
         ("review", "ready"): REVIEW,
-        ("review", "drafting"): REVIEW,
-        ("ready", "drafting"): REVIEW,
+        ("review", "drafting"): EDIT | REVIEW,
+        ("ready", "drafting"): EDIT | REVIEW,
         ("ready", "submitted"): {"owner"},
         ("submitted", "awarded"): REVIEW,
         ("submitted", "declined"): REVIEW,
@@ -444,9 +509,22 @@ def update_status(attempt_id):
         ).all()
         for recipient in members:
             g.db.add(Notice(account_id=recipient, message=f"An application was recorded as {new}."))
+    prev_version = attempt.version
+    prev_audit = g.db.scalar(
+        select(Audit).where(Audit.attempt_id == attempt.id, Audit.version == prev_version)
+    )
     attempt.status = new
     attempt.version += 1
-    write_revision(attempt, actor)
+    write_revision(attempt, actor, f"Moved status to {new}")
+    if prev_audit is not None:
+        g.db.add(
+            Audit(
+                attempt_id=attempt.id,
+                version=attempt.version,
+                score=prev_audit.score,
+                missing=list(prev_audit.missing),
+            )
+        )
     return attempt_view(attempt, grant, role)
 
 
@@ -491,7 +569,7 @@ def dashboard():
 
     active_row = g.db.execute(
         select(Attempt, Opportunity, Membership.role)
-        .join(Opportunity, Opportunity.id == Attempt.grant_id)
+        .outerjoin(Opportunity, Opportunity.id == Attempt.grant_id)
         .join(Membership, Membership.project_id == Attempt.project_id)
         .where(Membership.account_id == actor.id, Attempt.status.in_(WORKING))
         .order_by(Attempt.updated_at.desc(), Attempt.id)

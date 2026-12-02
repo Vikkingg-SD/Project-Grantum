@@ -11,6 +11,7 @@ import { useAppReady } from '@/hooks/useAppReady';
 import { PALETTE } from '@/config/theme';
 import { LAYOUT } from '@/config/layout';
 import { WorkspaceNavigationProvider } from '@/hooks/useWorkspaceNavigation';
+import { ConnectedSessionProvider } from '@/connected/ConnectedSessionProvider';
 import { useRecoveryProbe } from '@/components/templates/AppErrorBoundary';
 export { AppErrorBoundary as ErrorBoundary } from '@/components/templates/AppErrorBoundary';
 
@@ -39,9 +40,11 @@ export default function RootLayout() {
         <View style={[styles.container, { backgroundColor: theme.background }]}>
           <StatusBar style={mode === 'dark' ? 'light' : 'dark'} />
           <View style={[styles.stage, width >= LAYOUT.contentMaxWidth && styles.desktopStage]}>
-            <WorkspaceNavigationProvider>
-              <Slot />
-            </WorkspaceNavigationProvider>
+            <ConnectedSessionProvider>
+              <WorkspaceNavigationProvider>
+                <Slot />
+              </WorkspaceNavigationProvider>
+            </ConnectedSessionProvider>
           </View>
         </View>
       </QueryClientProvider>

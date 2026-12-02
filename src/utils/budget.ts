@@ -1,3 +1,5 @@
+import { ENV } from '../config/env';
+
 export interface BudgetLineItem {
   id: string;
   description: string;
@@ -62,6 +64,16 @@ export function formatUsd(amount: number): string {
 }
 
 export function buildDefaultBudgetRecord(slotKey: string): WorkSlotBudgetRecord {
+  if (ENV.DATA_SOURCE !== 'mock' || slotKey !== 'slot:project-1:1') {
+    return {
+      slotKey,
+      fundingCap: '',
+      overheadPctCap: '',
+      overheadAmount: '',
+      items: [],
+      updatedAt: '',
+    };
+  }
   return {
     slotKey,
     fundingCap: '250000',

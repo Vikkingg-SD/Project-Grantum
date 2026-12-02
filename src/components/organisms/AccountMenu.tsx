@@ -6,6 +6,7 @@ import { AppText } from '@/components/atoms/AppText';
 import { AppButton } from '@/components/atoms/AppButton';
 import { useTheme } from '@/hooks/useTheme';
 import { useWorkspaceStore } from '@/store/useWorkspaceStore';
+import { useConnectedSession } from '@/connected/ConnectedSessionProvider';
 import { ENV } from '@/config/env';
 import { LAYOUT } from '@/config/layout';
 import { RADIUS, SPACING } from '@/config/theme';
@@ -17,6 +18,7 @@ type AccountDestination =
 
 export function AccountMenu() {
   const nickname = useWorkspaceStore((state) => state.nickname);
+  const { isApiMode, session, logout } = useConnectedSession();
   const router = useRouter();
   const pathname = normalizePathname(usePathname());
   const href = useUnstableGlobalHref();
@@ -35,9 +37,10 @@ export function AccountMenu() {
   };
   return (
     <WorkspaceAccountMenu
-      name={nickname}
-      staff={ENV.DATA_SOURCE === 'mock'}
+      name={isApiMode ? session?.displayName || nickname || 'Grantum member' : nickname}
+      staff={isApiMode ? Boolean(session?.staff) : ENV.DATA_SOURCE === 'mock'}
       onNavigate={navigate}
+      onSignOut={isApiMode ? () => void logout() : undefined}
     />
   );
 }
