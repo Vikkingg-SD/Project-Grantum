@@ -1,5 +1,6 @@
 from sqlalchemy import create_engine
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.engine import make_url
 
 from .config import Settings
 from .models import Opportunity
@@ -31,8 +32,11 @@ CATALOG = [
 
 
 def seed(settings):
-    if not settings.local:
-        raise RuntimeError("Demo catalog records are restricted to local mode.")
+    if not settings.local or make_url(settings.database_url).database not in {
+        "grantum",
+        "grantum_test",
+    }:
+        raise RuntimeError("Demo catalog records are restricted to fixture databases.")
     with create_engine(settings.database_url).begin() as conn:
         conn.execute(
             insert(Opportunity)

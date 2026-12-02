@@ -59,12 +59,11 @@ def create_local_user(settings, email, *, staff=False):
     print("Local test account created.", "Staff access enabled." if staff else "")
 
 
-def backup(settings):
+def backup(settings, database=DATABASE):
     directory = LOCAL / "backups"
     directory.mkdir(exist_ok=True)
-    target = directory / (
-        "grantum-" + datetime.now(UTC).strftime("%Y%m%dT%H%M%S") + "-" + uuid4().hex[:8] + ".dump"
-    )
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
+    target = directory / f"{database}-{stamp}-{uuid4().hex[:8]}.dump"
     temporary = target.with_suffix(".pending")
     try:
         run(
@@ -77,7 +76,7 @@ def backup(settings):
                 "-U",
                 MIGRATOR,
                 "-d",
-                DATABASE,
+                database,
                 "--format=custom",
                 "--file",
                 str(temporary),
@@ -91,8 +90,8 @@ def backup(settings):
     return target
 
 
-def test_restore(settings):
-    source = backup(settings)
+def test_restore(settings, source_database=DATABASE):
+    source = backup(settings, source_database)
     database = "grantum_restore_check_" + uuid4().hex[:12]
     with psycopg.connect(
         dbname="postgres",
