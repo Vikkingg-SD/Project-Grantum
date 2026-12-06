@@ -13,7 +13,7 @@ from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
-from sqlalchemy import func, select, tuple_
+from sqlalchemy import delete, func, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 
 from .analytics import record
@@ -25,10 +25,21 @@ from .contracts import (
     ExportPayload,
     LinkVerifyPayload,
     OpportunityPayload,
+    OpportunityUpdatePayload,
     TextDocument,
 )
-from .link_verifier import verify_public_source_url
-from .models import Audit, Bounty, Document, Notice, Opportunity, new_id
+from .link_verifier import classify_url_priority, verify_public_source_url
+from .models import (
+    Attempt,
+    Audit,
+    Bounty,
+    Document,
+    Notice,
+    Opportunity,
+    SavedGrant,
+    VisitedGrant,
+    new_id,
+)
 from .requests import (
     account,
     attempt_access,
@@ -123,7 +134,7 @@ def submit_bounty():
             note=payload.note,
             status=status,
             link_confirmed=bool(payload.linkConfirmed),
-            priority_tag=payload.priorityTag or "#medium-priority",
+            priority_tag=classify_url_priority(payload.url)[1],
             submitted_at=submitted_at,
         )
         .on_conflict_do_nothing(constraint="uq_bounty_request")
@@ -190,7 +201,7 @@ def resubmit_bounty(bounty_id):
         record.mission,
     ) = details
     record.link_confirmed = bool(payload.linkConfirmed)
-    record.priority_tag = payload.priorityTag or "#medium-priority"
+    record.priority_tag = classify_url_priority(payload.url)[1]
     if payload.submit:
         record.status = "pending"
         record.submitted_at = datetime.now(UTC)
@@ -329,8 +340,8 @@ def update_staff_grant(grant_id):
     record_obj = g.db.get(Opportunity, grant_id) if len(grant_id) <= 64 else None
     if not record_obj:
         abort(404, "This opportunity is unavailable.")
-    payload = parse(OpportunityPayload)
-    if payload.id != record_obj.id:
+    payload = parse(OpportunityUpdatePayload)
+    if payload.id is not None and payload.id != record_obj.id:
         abort(422, "Opportunity ID cannot be changed.")
     record_obj.title = payload.title
     record_obj.funder = payload.funder
@@ -353,6 +364,11 @@ def delete_staff_grant(grant_id):
     record_obj = g.db.get(Opportunity, grant_id) if len(grant_id) <= 64 else None
     if not record_obj:
         abort(404, "This opportunity is unavailable.")
+    in_use = g.db.scalar(select(Attempt.id).where(Attempt.grant_id == record_obj.id).limit(1))
+    if in_use:
+        abort(409, "This opportunity is used by existing applications and cannot be deleted.")
+    g.db.execute(delete(SavedGrant).where(SavedGrant.grant_id == record_obj.id))
+    g.db.execute(delete(VisitedGrant).where(VisitedGrant.grant_id == record_obj.id))
     g.db.delete(record_obj)
     return "", 204
 
@@ -374,8 +390,20 @@ def document_view(row):
 @routes.get("/projects/<project_id>/documents")
 def documents(project_id):
     project, _ = project_access(project_id, account())
-    query = select(Document).where(Document.project_id == project.id).order_by(Document.name)
-    return [document_view(row) for row in g.db.scalars(query)]
+    query = (
+        select(
+            Document.id,
+            Document.name,
+            Document.checksum,
+            func.octet_length(Document.content).label("size"),
+        )
+        .where(Document.project_id == project.id)
+        .order_by(Document.name)
+    )
+    return [
+        {"id": row.id, "name": row.name, "checksum": row.checksum, "size": int(row.size or 0)}
+        for row in g.db.execute(query)
+    ]
 
 
 @routes.post("/projects/<project_id>/documents")
@@ -451,35 +479,63 @@ def _pdf_fonts():
     return "Helvetica", "Helvetica-Bold"
 
 
+def _structured_budget_lines(attempt):
+    meta = attempt.workbench_meta or {}
+    cfg = meta.get("budgetConfig") if isinstance(meta.get("budgetConfig"), dict) else {}
+    items = cfg.get("items") if isinstance(cfg.get("items"), list) else []
+    lines = []
+    seen_names: set[str] = set()
+    for item in items:
+        desc = str(item.get("description") or "Budget item").strip()
+        qty = str(item.get("quantity") or "0").strip()
+        rate = str(item.get("unitRate") or "0").strip()
+        seen_names.add(desc.casefold())
+        lines.append(f"{desc} (qty {qty} x ${rate})")
+    for line in attempt.budget or []:
+        name = str(line.get("name") or "Budget item").strip()
+        if name.casefold() in seen_names:
+            continue
+        lines.append(f"{name}: {line['currency']} {line['amountMinor'] / 100:.2f}")
+    if cfg.get("overheadAmount"):
+        lines.append(
+            f"Overhead: ${cfg['overheadAmount']} (cap {cfg.get('overheadPctCap') or 'none'}%)"
+        )
+    if cfg.get("fundingCap"):
+        lines.append(f"Funding cap: ${cfg['fundingCap']}")
+    return lines
+
+
 def build_export(attempt, fmt):
     sections = [(section["name"], section["text"]) for section in attempt.sections]
     outputs_line = "Requested outputs: " + ", ".join(attempt.outputs or ["application"])
     custom = (attempt.export_narrative or "").strip()
+    meta = attempt.workbench_meta or {}
+    pitch_slides = meta.get("pitchSlides") or []
+    req_mappings = meta.get("requirementMappings") or []
+    budget_entries = _structured_budget_lines(attempt)
+
+    parts = [f"# {attempt.title}", outputs_line]
     if custom:
-        markdown = f"# {attempt.title}\n\n{outputs_line}\n\n{custom}"
-    else:
-        parts = [f"# {attempt.title}", outputs_line]
-        parts.extend(f"## {title}\n\n{body}" for title, body in sections)
-        meta = attempt.workbench_meta or {}
-        if meta.get("pitchSlides"):
-            slide_lines = "\n".join(
-                f"### {s.get('title', 'Slide')}\n{s.get('bulletPoints', '')}"
-                for s in meta["pitchSlides"]
-            )
-            parts.append(f"## Pitch Deck Outline\n\n{slide_lines}")
-        if meta.get("requirementMappings"):
-            req_lines = "\n".join(
-                f"- {m.get('requirement', '')} ({m.get('reviewStatus', 'drafting')})"
-                for m in meta["requirementMappings"]
-            )
-            parts.append(f"## Requirement Compliance Annex\n\n{req_lines}")
-        if attempt.budget:
-            budget_lines = "\n".join(
-                f"- {line['name']}: {line['currency']} {line['amountMinor'] / 100:.2f}"
-                for line in attempt.budget
-            )
-            parts.append(f"## Budget\n\n{budget_lines}")
-        markdown = "\n\n".join(parts)
+        parts.append(f"## Custom Export Narrative\n\n{custom}")
+    parts.extend(f"## {title}\n\n{body}" for title, body in sections)
+    if pitch_slides:
+        slide_lines = "\n".join(
+            f"### {s.get('title', 'Slide')}\n{s.get('bulletPoints', '')}" for s in pitch_slides
+        )
+        parts.append(f"## Pitch Deck Outline\n\n{slide_lines}")
+    if req_mappings:
+        req_lines = "\n".join(
+            f"- {m.get('requirement', '')} ({m.get('reviewStatus', 'drafting')}"
+            + (f" · owner: {m.get('owner')}" if m.get("owner") else "")
+            + ")"
+            for m in req_mappings
+        )
+        parts.append(f"## Requirement Compliance Annex\n\n{req_lines}")
+    if budget_entries:
+        budget_lines = "\n".join(f"- {entry}" for entry in budget_entries)
+        parts.append(f"## Budget\n\n{budget_lines}")
+    markdown = "\n\n".join(parts)
+
     if fmt == "markdown":
         return markdown.encode("utf-8"), "text/markdown", "md"
     if fmt == "notebook":
@@ -507,19 +563,28 @@ def build_export(attempt, fmt):
         doc.add_heading(clean_xml(attempt.title), level=0)
         doc.add_paragraph(clean_xml(outputs_line))
         if custom:
+            doc.add_heading("Custom Export Narrative", level=1)
             doc.add_paragraph(clean_xml(custom))
-        else:
-            for title, body in sections:
-                doc.add_heading(clean_xml(title), level=1)
-                doc.add_paragraph(clean_xml(body))
-            if attempt.budget:
-                doc.add_heading("Budget", level=1)
-                for line in attempt.budget:
-                    doc.add_paragraph(
-                        clean_xml(
-                            f"{line['name']}: {line['currency']} {line['amountMinor'] / 100:.2f}"
-                        )
-                    )
+        for title, body in sections:
+            doc.add_heading(clean_xml(title), level=1)
+            doc.add_paragraph(clean_xml(body))
+        if pitch_slides:
+            doc.add_heading("Pitch Deck Outline", level=1)
+            for slide in pitch_slides:
+                doc.add_heading(clean_xml(str(slide.get("title", "Slide"))), level=2)
+                doc.add_paragraph(clean_xml(str(slide.get("bulletPoints", ""))))
+        if req_mappings:
+            doc.add_heading("Requirement Compliance Annex", level=1)
+            for mapping in req_mappings:
+                status = mapping.get("reviewStatus", "drafting")
+                owner = f" · owner: {mapping['owner']}" if mapping.get("owner") else ""
+                doc.add_paragraph(
+                    clean_xml(f"- {mapping.get('requirement', '')} ({status}{owner})")
+                )
+        if budget_entries:
+            doc.add_heading("Budget", level=1)
+            for entry in budget_entries:
+                doc.add_paragraph(clean_xml(entry))
         doc.save(buffer)
         return (
             buffer.getvalue(),
@@ -537,29 +602,46 @@ def build_export(attempt, fmt):
         Spacer(1, 8),
     ]
     if custom:
+        story.append(Paragraph("Custom Export Narrative", styles["Heading2"]))
         for line in clean_xml(custom).splitlines():
             if line.strip():
                 story.append(Paragraph(escape(line), styles["BodyText"]))
-    else:
-        for title, body in sections:
-            story.append(Paragraph(escape(clean_xml(title)), styles["Heading2"]))
-            for line in clean_xml(body).splitlines():
+        story.append(Spacer(1, 12))
+    for title, body in sections:
+        story.append(Paragraph(escape(clean_xml(title)), styles["Heading2"]))
+        for line in clean_xml(body).splitlines():
+            if line.strip():
+                story.append(Paragraph(escape(line), styles["BodyText"]))
+        story.append(Spacer(1, 12))
+    if pitch_slides:
+        story.append(Paragraph("Pitch Deck Outline", styles["Heading2"]))
+        for slide in pitch_slides:
+            story.append(
+                Paragraph(
+                    f"<b>{escape(clean_xml(str(slide.get('title', 'Slide'))))}</b>",
+                    styles["BodyText"],
+                )
+            )
+            for line in clean_xml(str(slide.get("bulletPoints", ""))).splitlines():
                 if line.strip():
                     story.append(Paragraph(escape(line), styles["BodyText"]))
-            story.append(Spacer(1, 12))
-        if attempt.budget:
-            story.append(Paragraph("Budget", styles["Heading2"]))
-            for line in attempt.budget:
-                story.append(
-                    Paragraph(
-                        escape(
-                            clean_xml(
-                                f"{line['name']}: {line['currency']} {line['amountMinor'] / 100:.2f}"
-                            )
-                        ),
-                        styles["BodyText"],
-                    )
+        story.append(Spacer(1, 12))
+    if req_mappings:
+        story.append(Paragraph("Requirement Compliance Annex", styles["Heading2"]))
+        for mapping in req_mappings:
+            status = mapping.get("reviewStatus", "drafting")
+            owner = f" · owner: {mapping['owner']}" if mapping.get("owner") else ""
+            story.append(
+                Paragraph(
+                    escape(clean_xml(f"- {mapping.get('requirement', '')} ({status}{owner})")),
+                    styles["BodyText"],
                 )
+            )
+        story.append(Spacer(1, 12))
+    if budget_entries:
+        story.append(Paragraph("Budget", styles["Heading2"]))
+        for entry in budget_entries:
+            story.append(Paragraph(escape(clean_xml(entry)), styles["BodyText"]))
     SimpleDocTemplate(buffer, title="Grantum application").build(story)
     return buffer.getvalue(), "application/pdf", "pdf"
 

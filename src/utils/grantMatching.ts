@@ -70,17 +70,28 @@ function lexicalOverlapScore(grantText: string, projectText: string, maxPoints: 
   return Math.round(ratio * maxPoints);
 }
 
+function parseCurrencyToken(rawNumber: string, suffix?: string): number {
+  const base = Number(rawNumber.replaceAll(',', ''));
+  if (!Number.isFinite(base) || base <= 0) return NaN;
+  const sfx = (suffix ?? '').toLowerCase();
+  if (sfx === 'k') return base * 1_000;
+  if (sfx === 'm') return base * 1_000_000;
+  return base;
+}
+
 function parseDollarAmounts(text: string): number[] {
-  return Array.from(text.matchAll(/\$\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*([km])?/gi))
-    .map((match) => {
-      const base = Number(match[1].replaceAll(',', ''));
-      if (!Number.isFinite(base)) return NaN;
-      const suffix = (match[2] ?? '').toLowerCase();
-      if (suffix === 'k') return base * 1_000;
-      if (suffix === 'm') return base * 1_000_000;
-      return base;
-    })
-    .filter((num) => Number.isFinite(num) && num > 0);
+  const results: number[] = [];
+  const pattern =
+    /(?:\$|USD\s+)((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*([km])?(?:\s*(?:[-–—]|to)\s*(?:\$|USD\s*)?((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*([km])?)?/gi;
+  for (const match of text.matchAll(pattern)) {
+    const first = parseCurrencyToken(match[1], match[2]);
+    if (Number.isFinite(first)) results.push(first);
+    if (match[3]) {
+      const second = parseCurrencyToken(match[3], match[4]);
+      if (Number.isFinite(second)) results.push(second);
+    }
+  }
+  return results;
 }
 
 export function parseDollarRange(text: string): { min: number; max: number } | null {

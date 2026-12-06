@@ -8,6 +8,7 @@ import { AppInput } from '@/components/atoms/AppInput';
 import { AppButton } from '@/components/atoms/AppButton';
 import { ToggleSwitch } from '@/components/atoms/ToggleSwitch';
 import { useConnectedSession } from '@/connected/ConnectedSessionProvider';
+import { resetConnectedClientStores } from '@/connected/resetClientStores';
 import { saveConnectedPersonalSettings } from '@/connected/workspaceSync';
 import { downloadAccountJson } from '@/connected/download';
 import { useWorkspaceStore } from '@/store/useWorkspaceStore';
@@ -122,6 +123,7 @@ function PersonalSettingsForm({
     setError('');
     try {
       await api.deleteAccount();
+      resetConnectedClientStores(session?.id ?? firebaseUser?.uid);
       await logout();
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 401) {

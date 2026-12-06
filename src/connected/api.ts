@@ -183,11 +183,18 @@ export type Attempt = {
   removedCatalogSections?: string[];
   workbenchMeta?: WorkbenchMeta;
   requirements: string[];
+  funderRequirements?: string[];
+  missingFunderRequirements?: string[];
   sections: Section[];
   budget: BudgetLine[];
   outputs: OutputKind[];
   exportNarrative: string;
   completionPct: number;
+  workingOutlineCompletionPct?: number;
+  budgetHealthy?: boolean;
+  budgetIssue?: string | null;
+  auditScore?: number | null;
+  auditPassed?: boolean;
   updatedAt: string;
   receipt: string | null;
   decisionReference: string | null;
@@ -312,11 +319,11 @@ function checkOptions(values: string[]) {
 
 export function connectedApi(user?: User) {
   const options = apiClientOptions();
-  const local =
-    __DEV__ && /^http:\/\/(127\.0\.0\.1|localhost|10\.0\.2\.2):5050\/?$/.test(options.baseUrl);
+  const trimmedBase = options.baseUrl.trim().replace(/\/+$/, '');
+  const local = __DEV__ && /^http:\/\/(127\.0\.0\.1|localhost|10\.0\.2\.2):5050$/.test(trimmedBase);
   const request = createApiClient({
     ...options,
-    baseUrl: /^https:\/\//i.test(options.baseUrl) || local ? options.baseUrl : '',
+    baseUrl: /^https:\/\//i.test(trimmedBase) || local ? trimmedBase : '',
     getToken: () => user?.getIdToken() ?? null,
   });
   return {

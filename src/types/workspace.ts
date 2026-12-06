@@ -87,6 +87,16 @@ export interface ApplicationBundle {
     readonly submittedAt: string;
     readonly receiptReference: string | null;
   } | null;
+  backendStatus?: 'drafting' | 'review' | 'ready' | 'submitted' | 'awarded' | 'declined';
+  decisionReference?: string | null;
+  funderRequirements?: string[];
+  missingFunderRequirements?: string[];
+  completionPct?: number;
+  workingOutlineCompletionPct?: number;
+  budgetHealthy?: boolean;
+  budgetIssue?: string | null;
+  auditScore?: number | null;
+  auditPassed?: boolean;
 }
 
 export interface PitchSlide {

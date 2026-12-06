@@ -13,3 +13,5 @@ export const TIERS = {
 } as const;
 
 export const MAX_INPUT_CHARS = 10_000;
+
+export const MOCK_AWARD_APPLICATION_ID = 'app-p1-g1';

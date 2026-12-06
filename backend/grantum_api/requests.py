@@ -12,13 +12,29 @@ from .auth import request_identity
 from .models import Account, Attempt, Membership, Project, new_id
 
 
+def _contains_nul(value) -> bool:
+    if isinstance(value, str):
+        return "\x00" in value
+    if isinstance(value, list):
+        return any(_contains_nul(item) for item in value)
+    if isinstance(value, dict):
+        return any(_contains_nul(k) or _contains_nul(v) for k, v in value.items())
+    return False
+
+
 def parse(model):
     if not request.is_json:
         abort(415, "Send a JSON request.")
+    raw = request.get_data()
+    if b"\x00" in raw:
+        abort(422, "Text cannot contain null control characters.")
     try:
-        return model.model_validate_json(request.get_data())
+        parsed = model.model_validate_json(raw)
     except ValidationError:
         abort(422, "Check the required fields, sizes, and allowed values.")
+    if _contains_nul(parsed.model_dump()):
+        abort(422, "Text cannot contain null control characters.")
+    return parsed
 
 
 def account(*, create=False, lock=False):

@@ -293,6 +293,7 @@ def test_submission_receipts_are_immutable(app, identities):
         == 422
     )
     version = api(app, "PATCH", path, first, authored(record)).json["version"]
+    assert api(app, "POST", path + "/audits", first, {"version": version}).status_code == 201
     ready = api(app, "POST", path + "/status", first, {"version": version, "status": "ready"}).json
     submitted = api(
         app,
@@ -485,6 +486,10 @@ def test_status_change_rechecks_role_after_lock(app, identities):
     record = attempt(app, owner, project_id)
     attempt_path = "/attempts/" + record["id"]
     saved = api(app, "PATCH", attempt_path, owner, authored(record)).json
+    assert (
+        api(app, "POST", attempt_path + "/audits", owner, {"version": saved["version"]}).status_code
+        == 201
+    )
     request = {"version": saved["version"], "status": "ready"}
     migration_url = os.environ["GRANTUM_MIGRATION_URL"].replace("+psycopg", "", 1)
     with ThreadPoolExecutor(max_workers=1) as executor:

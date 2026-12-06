@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { View, StyleSheet, ScrollView } from 'react-native';
+import { Platform, View, StyleSheet, ScrollView } from 'react-native';
 import Star from 'lucide-react-native/icons/star';
 import { Grant } from '@/types/grant';
 import { AppText } from '../atoms/AppText';
@@ -128,25 +128,59 @@ export function GrantDetailModalSheet({
         style={[styles.tabRow, { borderBottomColor: theme.border }]}
       >
         <AppButton
+          role="tab"
+          id="grant-tab-overview"
+          ariaControls="grant-panel-overview"
+          tabIndex={activeTab === 'overview' ? 0 : -1}
           size="sm"
           variant={activeTab === 'overview' ? 'primary' : 'outline'}
           selected={activeTab === 'overview'}
           label="Grant overview"
           style={styles.tabButton}
           onPress={() => setActiveTab('overview')}
+          onKeyDown={(e) => {
+            const evt = e as { key?: string; preventDefault?: () => void };
+            if (evt.key === 'ArrowRight' || evt.key === 'End') {
+              evt.preventDefault?.();
+              setActiveTab('compare');
+              if (Platform.OS === 'web') {
+                document.getElementById('grant-tab-compare')?.focus();
+              }
+            }
+          }}
         />
         <AppButton
+          role="tab"
+          id="grant-tab-compare"
+          ariaControls="grant-panel-compare"
+          tabIndex={activeTab === 'compare' ? 0 : -1}
           size="sm"
           variant={activeTab === 'compare' ? 'primary' : 'outline'}
           selected={activeTab === 'compare'}
           label="Compare project"
           style={styles.tabButton}
           onPress={() => setActiveTab('compare')}
+          onKeyDown={(e) => {
+            const evt = e as { key?: string; preventDefault?: () => void };
+            if (evt.key === 'ArrowLeft' || evt.key === 'Home') {
+              evt.preventDefault?.();
+              setActiveTab('overview');
+              if (Platform.OS === 'web') {
+                document.getElementById('grant-tab-overview')?.focus();
+              }
+            }
+          }}
         />
       </View>
 
       {activeTab === 'overview' ? (
-        <View testID="grant-overview-panel" style={styles.panel}>
+        <View
+          nativeID="grant-panel-overview"
+          role="tabpanel"
+          aria-labelledby="grant-tab-overview"
+          testID="grant-overview-panel"
+          style={styles.panel}
+        >
           <View style={styles.metaRow}>
             <View>
               <AppText variant="caption" color="muted">
@@ -222,6 +256,9 @@ export function GrantDetailModalSheet({
         </View>
       ) : (
         <View
+          nativeID="grant-panel-compare"
+          role="tabpanel"
+          aria-labelledby="grant-tab-compare"
           testID="grant-compare-panel"
           style={[styles.reportBox, { backgroundColor: theme.surface, borderColor: theme.border }]}
         >

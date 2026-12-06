@@ -316,6 +316,41 @@ function main() {
       'Submitted applications are locked to their snapshot' &&
       lockedError === 'Submitted applications are locked to their receipt snapshot.'
   );
+
+  const blockedBudget = evaluateFinishReview({
+    status: 'drafting',
+    filledSections: 3,
+    totalSections: 3,
+    approvedRequirements: 2,
+    totalRequirements: 2,
+    syncLag: 0,
+    auditPassed: true,
+    budgetHealthy: false,
+    budgetIssue: 'Overhead cap exceeded',
+  });
+  check(
+    'Given over-cap budget When evaluating finish review Then ready readiness is blocked',
+    !blockedBudget.allChecksMet &&
+      blockedBudget.passedCount === 4 &&
+      blockedBudget.totalCount === 5 &&
+      blockedBudget.blockers.includes('Overhead cap exceeded')
+  );
+
+  const blockedFunder = evaluateFinishReview({
+    status: 'drafting',
+    filledSections: 2,
+    totalSections: 2,
+    approvedRequirements: 2,
+    totalRequirements: 2,
+    syncLag: 0,
+    missingFunderRequirements: ['Outcomes'],
+    auditPassed: false,
+    budgetHealthy: true,
+  });
+  check(
+    'Given missing funder requirement or missing audit When evaluating finish review Then blocked with distinct checks',
+    !blockedFunder.allChecksMet && blockedFunder.blockers.length === 2
+  );
 }
 
 main();

@@ -439,7 +439,7 @@ try {
         await switcher.click();
         await page.getByRole('button', { name: 'Start another attempt', exact: true }).click();
         await expect(page).toHaveURL(/\/grants\/1\/drafting\?attemptId=(?!app-p1-g1$)[\w-]+$/);
-        await expect(page.getByText('0/6 sections complete', { exact: true })).toBeVisible();
+        await expect(page.getByText('0/6 outline complete', { exact: true })).toBeVisible();
         const second = page.url();
         const secondId = new URL(second).searchParams.get('attemptId');
         await switcher.click();
@@ -475,7 +475,7 @@ try {
         assert.equal(new URL(page.url()).searchParams.get('attemptId'), secondId);
         await page.getByRole('button', { name: 'Open Drafting workspace', exact: true }).click();
         await expect(page).toHaveURL(second);
-        await page.getByRole('button', { name: 'Account menu', exact: true }).click();
+        await page.getByRole('button', { name: /Account menu$/ }).click();
         await page.getByRole('button', { name: 'Subscriptions & plans', exact: true }).click();
         await expect(page).toHaveURL(/\/plans\?/);
         assert.equal(
@@ -538,7 +538,7 @@ try {
         await page
           .getByRole('button', { name: 'Community Health & STEM Lab', exact: true })
           .click();
-        await page.getByRole('button', { name: 'Resume last grant view', exact: true }).click();
+        await page.getByRole('button', { name: /Resume last grant view$/ }).click();
         await expect(chat).toHaveValue('');
         const note = page
           .getByText('Project A drafting note', { exact: true })
@@ -553,7 +553,7 @@ try {
         await tab('Drafting').click();
         await page.getByRole('button', { name: 'Project Profile', exact: true }).click();
         await page.getByRole('button', { name: 'Saved workspace project', exact: true }).click();
-        await page.getByRole('button', { name: 'Resume last grant view', exact: true }).click();
+        await page.getByRole('button', { name: /Resume last grant view$/ }).click();
         await expect(note.first()).toBeVisible();
         await expect(
           page.getByRole('button', { name: 'Remove attached project-a.pdf', exact: true })
@@ -571,7 +571,7 @@ try {
       await expect(page.getByText('Eligibility review', { exact: true })).toHaveCount(0);
       await page
         .getByTestId('grant-detail-tablist')
-        .getByRole('button', { name: 'Compare project', exact: true })
+        .getByRole('tab', { name: 'Compare project', exact: true })
         .click();
       await expect(page.getByTestId('grant-compare-panel')).toBeVisible();
       await expect(page.getByText('>>> vs. your project', { exact: true }).first()).toBeVisible();
@@ -604,7 +604,7 @@ try {
         passed: true,
       });
 
-      await page.getByRole('button', { name: 'Account menu', exact: true }).click();
+      await page.getByRole('button', { name: /Account menu$/ }).click();
       await page.getByRole('button', { name: 'Personal settings', exact: true }).click();
       await expect(page).toHaveURL(/settings$/);
       await page.getByRole('textbox', { name: 'Display name', exact: true }).fill('Updated name');
@@ -624,11 +624,11 @@ try {
       await expect(page).toHaveURL(/\/onboarding\?replay=1&returnTo=%2Fsettings$/);
       await page.getByRole('button', { name: 'Skip tour', exact: true }).click();
       await expect(page).toHaveURL(/\/settings$/);
-      await page.getByRole('button', { name: 'Account menu', exact: true }).click();
+      await page.getByRole('button', { name: /Account menu$/ }).click();
       await expect(page.getByRole('dialog')).toBeVisible();
       await page.keyboard.press('Escape');
       await expect(page.getByRole('dialog')).toHaveCount(0);
-      await page.getByRole('button', { name: 'Account menu', exact: true }).click();
+      await page.getByRole('button', { name: /Account menu$/ }).click();
       await page.getByRole('button', { name: 'Staff administration', exact: true }).click();
       await expect(page).toHaveURL(/admin$/);
       await page.getByRole('button', { name: 'Retry Job', exact: true }).click();
@@ -646,7 +646,7 @@ try {
       const direct = await context.newPage();
       await direct.goto(`${origin}/project-profile`);
       await expect(direct.getByRole('button', { name: 'Go back', exact: true })).toBeDisabled();
-      await direct.getByRole('button', { name: 'Resume last grant view', exact: true }).click();
+      await direct.getByRole('button', { name: /Resume last grant view$/ }).click();
       await expect(direct).toHaveURL(/grants\/1\/dashboard$/);
       await direct.close();
       findings.push({

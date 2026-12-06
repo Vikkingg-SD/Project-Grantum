@@ -130,7 +130,7 @@ export async function auditInterfaces(browser, origin, runtime) {
       }
       process.stdout.write(`${results.at(-1).passed ? 'PASS' : 'FAIL'} ${width}px ${name}\n`);
     }
-    const button = (name) => page.getByRole('button', { name, exact: true });
+    const button = (name) => page.getByRole('button', { name, exact: !(name instanceof RegExp) });
     const goto = async (route) => {
       await page.goto(`${origin}${route}`);
       const titles = {
@@ -216,7 +216,7 @@ export async function auditInterfaces(browser, origin, runtime) {
       ]) {
         await record(`Account menu navigates to ${label} and browser Back returns`, async () => {
           await goto('/discover');
-          await button('Account menu').click();
+          await button(/Account menu$/).click();
           await expect(page.getByRole('dialog')).toBeVisible();
           await capture(`${width}-account-menu`);
           await page.getByRole('dialog').getByRole('button', { name: label, exact: true }).click();
@@ -228,10 +228,10 @@ export async function auditInterfaces(browser, origin, runtime) {
       }
       await record('Account menu supports close and Escape', async () => {
         await goto('/discover');
-        await button('Account menu').click();
+        await button(/Account menu$/).click();
         await button('Close menu').click();
         await expect(page.getByRole('dialog')).toHaveCount(0);
-        await button('Account menu').click();
+        await button(/Account menu$/).click();
         await dismiss();
       });
       await record('Discover filters and search can be reset', async () => {
@@ -296,7 +296,7 @@ export async function auditInterfaces(browser, origin, runtime) {
           await expect(page.getByTestId('grant-overview-panel')).toBeVisible();
           await page
             .getByTestId('grant-detail-tablist')
-            .getByRole('button', { name: 'Compare project', exact: true })
+            .getByRole('tab', { name: 'Compare project', exact: true })
             .click();
           await expect(page.getByTestId('grant-compare-panel')).toBeVisible();
           await page.screenshot({ path: path.join(output, `${width}-grant-detail.png`) });
@@ -532,7 +532,7 @@ export async function auditInterfaces(browser, origin, runtime) {
           await goto('/plans');
           await expect(button('Open public roadmap')).toHaveCount(0);
           await expect(button('Go back')).toBeVisible();
-          await expect(button('Resume last grant view')).toBeVisible();
+          await expect(button(/Resume last grant view$/)).toBeVisible();
           await button('Eastern Europe').click();
           await expect(page.getByTestId('tier-price-t2')).toHaveText('$29.99');
           await button('More regions').click();
@@ -566,7 +566,7 @@ export async function auditInterfaces(browser, origin, runtime) {
         'Plans returns to the originating grant instead of selecting another application',
         async () => {
           await page.goto(`${origin}/grants/2/drafting`);
-          await button('Account menu').click();
+          await button(/Account menu$/).click();
           await page
             .getByRole('dialog')
             .getByRole('button', { name: 'Subscriptions & plans', exact: true })

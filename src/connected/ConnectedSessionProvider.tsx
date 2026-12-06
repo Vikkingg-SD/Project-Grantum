@@ -88,7 +88,7 @@ export function ConnectedSessionProvider({ children }: PropsWithChildren) {
           if (prevUid !== undefined && prevUid !== nextUid) {
             void queryClient.cancelQueries();
             queryClient.clear();
-            resetConnectedClientStores();
+            resetConnectedClientStores(prevUid ?? undefined);
           }
           lastUidRef.current = nextUid;
           setFirebaseUser(user);
@@ -118,19 +118,21 @@ export function ConnectedSessionProvider({ children }: PropsWithChildren) {
       }
     },
     enabled: isApiMode && Boolean(firebaseUser) && !registering,
-    staleTime: 0,
-    refetchOnMount: 'always',
-    refetchOnWindowFocus: 'always',
+    staleTime: 60_000,
+    refetchOnMount: true,
+    refetchOnWindowFocus: false,
     retry: false,
   });
 
   useEffect(() => {
     if (!isApiMode) return;
     const listener = AppState.addEventListener('change', (state) => {
-      if (state === 'active') void queryClient.invalidateQueries({ queryKey: ['connected'] });
+      if (state === 'active' && Date.now() - sessionQuery.dataUpdatedAt > 60_000) {
+        void queryClient.invalidateQueries({ queryKey: ['connected', 'session'] });
+      }
     });
     return () => listener.remove();
-  }, [isApiMode, queryClient]);
+  }, [isApiMode, queryClient, sessionQuery]);
 
   useEffect(() => {
     if (!isApiMode || !sessionQuery.data?.denied) return;
@@ -175,12 +177,13 @@ export function ConnectedSessionProvider({ children }: PropsWithChildren) {
 
   const logout = useCallback(async () => {
     if (!isApiMode) return;
+    const currentUid = firebaseUser?.uid ?? sessionQuery.data?.member?.id;
     await queryClient.cancelQueries();
     await signOut(grantumAuth());
     setRegistration(undefined);
     queryClient.clear();
-    resetConnectedClientStores();
-  }, [isApiMode, queryClient]);
+    resetConnectedClientStores(currentUid);
+  }, [firebaseUser?.uid, isApiMode, queryClient, sessionQuery.data?.member?.id]);
 
   const refreshSession = useCallback(async () => {
     if (!isApiMode) return;

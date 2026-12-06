@@ -15,6 +15,7 @@ import { ProjectProfileAuditCard } from '@/components/organisms/ProjectProfileAu
 import { ENV } from '@/config/env';
 import type { DocumentInfo, Member } from '@/connected/api';
 import { useConnectedSession } from '@/connected/ConnectedSessionProvider';
+import { useProjectRevisions } from '@/connected/useConnectedHistory';
 import {
   auditConnectedProject,
   saveConnectedProject,
@@ -27,6 +28,7 @@ import { AppInput } from '@/components/atoms/AppInput';
 import { AppTextArea } from '@/components/atoms/AppTextArea';
 import { StatusBadge } from '@/components/atoms/StatusBadge';
 import { useTheme } from '@/hooks/useTheme';
+import { SPACING } from '@/config/theme';
 import { useLayoutMetrics } from '@/hooks/useLayoutMetrics';
 import { useReduceMotion } from '@/hooks/useReduceMotion';
 import { useWorkspaceStore } from '@/store/useWorkspaceStore';
@@ -105,6 +107,8 @@ function ProjectProfileEditor({
   const [inviteAccountId, setInviteAccountId] = useState('');
   const [inviteRole, setInviteRole] = useState<'editor' | 'reviewer' | 'viewer'>('editor');
   const [memberBusy, setMemberBusy] = useState(false);
+
+  const projectRevisionsQuery = useProjectRevisions(initialProjectId);
 
   const initialProject =
     workspace.projects.find((p) => p.id === initialProjectId) ?? workspace.projects[0];
@@ -877,6 +881,21 @@ function ProjectProfileEditor({
               style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}
             >
               <AppText variant="h3">Version history</AppText>
+              {projectRevisionsQuery.isError ? (
+                <View style={{ gap: SPACING.xs }}>
+                  <AppText color="failureText" accessibilityRole="alert">
+                    {projectRevisionsQuery.error?.message ?? 'Unable to load revision history.'}
+                  </AppText>
+                  <AppButton
+                    size="sm"
+                    variant="outline"
+                    label="Retry history"
+                    onPress={() => {
+                      void projectRevisionsQuery.refetch();
+                    }}
+                  />
+                </View>
+              ) : null}
               {projectRevisions.length === 0 ? (
                 <AppText color="muted">No saved revisions for this slot yet.</AppText>
               ) : (

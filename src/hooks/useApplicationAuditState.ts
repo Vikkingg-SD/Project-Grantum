@@ -77,6 +77,7 @@ export function useApplicationAuditState(input: {
   profileRevisionId?: string;
   scanStatus?: AuditScan['status'];
   running: boolean;
+  serverAuditCurrent?: boolean;
 }) {
   const rawRequired = input.requiredSections;
   const rawCompleted = input.completedSections;
@@ -146,7 +147,8 @@ export function useApplicationAuditState(input: {
   const hadPriorPassedAudit =
     Boolean(effectiveAuditedSignature) ||
     auditHistory.some((entry) => entry.status === 'passed') ||
-    (ENV.DATA_SOURCE !== 'mock' && scanStatus === 'passed' && auditHistory.length === 0);
+    (ENV.DATA_SOURCE !== 'mock' && scanStatus === 'passed' && auditHistory.length === 0) ||
+    Boolean(input.serverAuditCurrent);
   const latestHistoryEntry = auditHistory[auditHistory.length - 1];
   const latestAuditFailedCurrent = Boolean(
     latestHistoryEntry &&
@@ -157,9 +159,11 @@ export function useApplicationAuditState(input: {
     hadPriorPassedAudit &&
     (effectiveAuditedSignature
       ? effectiveAuditedSignature !== currentSignature
-      : contentRevision > 0 ||
-        Boolean(work.templateApplied) ||
-        Boolean(work.removedCatalogSections?.length))
+      : input.serverAuditCurrent !== undefined
+        ? !input.serverAuditCurrent
+        : contentRevision > 0 ||
+          Boolean(work.templateApplied) ||
+          Boolean(work.removedCatalogSections?.length))
   );
   const sectionsRemovedSinceAudit = useMemo(
     () => auditStale && hasRemovedSectionSinceAudit(effectiveAuditedSignature, activeSections),

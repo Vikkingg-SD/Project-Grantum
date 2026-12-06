@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-const { prepareOutput } = require('./build-public-web.cjs');
+const { prepareOutput, assertNoMockMarkersInBundle } = require('./build-public-web.cjs');
 const { releaseEnvironment } = require('./build-connected-web.cjs');
 
 const config = {
@@ -17,31 +17,45 @@ const config = {
 assert.throws(() => releaseEnvironment({}));
 for (const overrides of [
   { EXPO_PUBLIC_API_BASE_URL: 'http://api.grantum.example' },
+  { EXPO_PUBLIC_API_BASE_URL: 'https://api.grantum.example/api/v1' },
   { EXPO_PUBLIC_API_BASE_URL: 'https://127.0.0.1:5050' },
   { EXPO_PUBLIC_API_BASE_URL: 'https://[::1]' },
   { EXPO_PUBLIC_API_BASE_URL: 'https://localhost.' },
   { EXPO_PUBLIC_DATA_SOURCE: 'mock' },
   { EXPO_PUBLIC_FIREBASE_PROJECT_ID: 'demo-grantum-local' },
+  { EXPO_PUBLIC_FIREBASE_PROJECT_ID: 'DEMO-grantum-local' },
   { EXPO_PUBLIC_FIREBASE_EMULATOR_ORIGIN: 'http://127.0.0.1:59099' },
 ]) {
   assert.throws(() => releaseEnvironment({ ...config, ...overrides }));
 }
-const environment = releaseEnvironment(config);
+const environment = releaseEnvironment({
+  ...config,
+  EXPO_PUBLIC_API_BASE_URL: '  https://api.grantum.example/  ',
+  EXPO_PUBLIC_FIREBASE_PROJECT_ID: ' grantum-verification ',
+});
 assert.equal(environment.EXPO_PUBLIC_DATA_SOURCE, 'api');
 assert.equal(environment.EXPO_PUBLIC_API_BASE_URL, config.EXPO_PUBLIC_API_BASE_URL);
 assert.equal(environment.EXPO_NO_DOTENV, '1');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'grantum-public-release-'));
 try {
-  fs.mkdirSync(path.join(root, 'dist', '_expo'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'dist', '_expo', 'static', 'js', 'web'), { recursive: true });
   for (const [name, text] of Object.entries({
     'index.html': '<html>public</html>',
     '.env': 'private',
     'README.md': 'source only',
     '_expo/entry.js': 'public',
     '_expo/entry.js.map': 'private sources',
+    '_expo/static/js/web/app.js': 'console.log("connected");',
   })) {
     fs.writeFileSync(path.join(root, 'dist', name), text);
   }
+  assertNoMockMarkersInBundle(path.join(root, 'dist'));
+  fs.writeFileSync(
+    path.join(root, 'dist', '_expo', 'static', 'js', 'web', 'leaked.js'),
+    'const x = "Northstar Foundation";'
+  );
+  assert.throws(() => assertNoMockMarkersInBundle(path.join(root, 'dist')));
+  fs.rmSync(path.join(root, 'dist', '_expo', 'static', 'js', 'web', 'leaked.js'));
   fs.copyFileSync('vercel.json', path.join(root, 'vercel.json'));
   const output = prepareOutput(root);
   assert.ok(fs.existsSync(path.join(output, 'static/index.html')));

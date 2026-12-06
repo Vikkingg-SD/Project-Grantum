@@ -33,6 +33,9 @@ export function AppHeader({
   const { effectiveWidth } = useLayoutMetrics();
   const mode = useThemeStore((state) => state.mode);
   const toggleTheme = useThemeStore((state) => state.toggleTheme);
+  const accessibleHomeLabel = homeLabel.toLowerCase().includes(HEADER_COPY.brand.toLowerCase())
+    ? homeLabel
+    : `${HEADER_COPY.brand} · ${homeLabel}`;
 
   return (
     <View
@@ -49,7 +52,7 @@ export function AppHeader({
       />
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={homeLabel}
+        accessibilityLabel={accessibleHomeLabel}
         onPress={onHome}
         style={({ pressed }) => [
           styles.titles,

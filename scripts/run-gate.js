@@ -41,6 +41,7 @@ const tasks = [
     'milestones',
     'local-export',
     'budget-checks',
+    'dashboard-stats',
     'plans',
     'support-admin',
   ].map((name) => [tsx, `scripts/verify-${name}.ts`]),

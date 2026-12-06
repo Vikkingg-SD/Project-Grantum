@@ -1,4 +1,5 @@
 import { ENV } from '@/config/env';
+import { usePendingSyncStore } from './pendingDrafts';
 import { resetConnectedServerVersions } from './serverVersions';
 import { emptyWorkspace } from '@/utils/workspace';
 import { useBudgetStore } from '@/store/useBudgetStore';
@@ -19,8 +20,11 @@ const CONNECTED_STORAGE_KEYS = [
   'grantum.sourceSuggestions.v1',
 ] as const;
 
-export function resetConnectedClientStores() {
+export function resetConnectedClientStores(uid?: string) {
   if (ENV.DATA_SOURCE !== 'api') return;
+
+  const storeUserId = useWorkspaceStore.getState().userId;
+  const activePendingUid = usePendingSyncStore.getState().activeUid;
 
   useWorkspaceStore.setState({
     workspace: emptyWorkspace(),
@@ -50,6 +54,10 @@ export function resetConnectedClientStores() {
   useSourceSuggestionStore.setState({ entries: [], submitting: false });
   useDiscoveryFilterStore.getState().reset();
   useDraftStore.setState({ drafts: {}, lastGrantId: null });
+  const pendingStore = usePendingSyncStore.getState();
+  for (const id of new Set([storeUserId, activePendingUid, uid].filter(Boolean) as string[])) {
+    pendingStore.clearAllForUser(id);
+  }
   resetConnectedServerVersions();
 
   if (typeof window !== 'undefined') {

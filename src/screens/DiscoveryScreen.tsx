@@ -366,7 +366,7 @@ export default function DiscoveryScreen() {
           {activeDraft ? (
             <PressableBadge
               testID="discovery-active-application-badge"
-              label={`${activeDraft.title} · ${activeDraft.completionPct}% done`}
+              label={`${activeDraft.title} · ${activeDraft.completionPct}% sections`}
               actionLabel="Continue chosen application"
               onPress={() => {
                 const chosenId =

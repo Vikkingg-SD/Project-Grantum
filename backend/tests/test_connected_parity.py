@@ -192,6 +192,9 @@ def test_given_workplan_tasks_when_roles_update_status_then_rbac_and_submission_
     assert reopened.status_code == 200
     assert next(t for t in reopened.json if t["key"] == "export")["status"] == "open"
 
+    assert (
+        api(app, "POST", path + "/audits", owner, {"version": saved["version"]}).status_code == 201
+    )
     ready = api(
         app, "POST", path + "/status", owner, {"version": saved["version"], "status": "ready"}
     ).json
@@ -462,6 +465,10 @@ def test_given_fresh_account_when_saving_visiting_and_progressing_then_dashboard
     ).json
     tasks_after_edit = api(app, "GET", path + "/tasks", first).json
     assert next(t for t in tasks_after_edit if t["key"] == "sections")["status"] == "open"
+    assert (
+        api(app, "POST", path + "/audits", first, {"version": resaved["version"]}).status_code
+        == 201
+    )
     assert (
         api(
             app, "POST", path + "/status", first, {"version": resaved["version"], "status": "ready"}

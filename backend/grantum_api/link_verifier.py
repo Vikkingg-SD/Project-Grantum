@@ -1,6 +1,6 @@
 import ipaddress
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -27,15 +27,17 @@ UNCONFIRMED_DOMAINS = frozenset(
 )
 LABEL_RE = re.compile(r"^[a-z0-9-]+$", re.IGNORECASE)
 TLD_RE = re.compile(r"^(?:[a-z]{2,24}|xn--[a-z0-9-]{2,59})$", re.IGNORECASE)
-REDIRECT_PARAM_NAMES = (
-    "redirect",
-    "url",
-    "to",
-    "target",
-    "next",
-    "dest",
-    "returnUrl",
-    "continue",
+REDIRECT_PARAM_NAMES = frozenset(
+    {
+        "redirect",
+        "url",
+        "to",
+        "target",
+        "next",
+        "dest",
+        "returnurl",
+        "continue",
+    }
 )
 PUBLIC_INDEX_URL = "https://archive.org/wayback/available"
 
@@ -99,8 +101,10 @@ def normalize_and_validate_public_url(value: str, depth: int = 0) -> tuple[str |
         return None, "This domain cannot be confirmed as a reachable public funding source."
 
     query_params = parse_qs(parsed.query, keep_blank_values=False)
-    for key in REDIRECT_PARAM_NAMES:
-        for candidate in query_params.get(key, []):
+    for param_name, values in query_params.items():
+        if param_name.lower() not in REDIRECT_PARAM_NAMES:
+            continue
+        for candidate in values:
             cand = candidate.strip()
             if re.match(r"^(?:[a-z][a-z0-9+.-]*:|//)", cand, re.IGNORECASE):
                 if depth >= 2:
@@ -146,6 +150,14 @@ def verify_public_source_url(
             allow_redirects=False,
         )
         if result.status_code == 200:
+            raw_headers = getattr(result, "headers", None)
+            if isinstance(raw_headers, Mapping):
+                cl = raw_headers.get("Content-Length") or raw_headers.get("content-length")
+                if cl and int(cl) > 262_144:
+                    raise ValueError("Index response too large")
+            raw_body = getattr(result, "content", None)
+            if isinstance(raw_body, (bytes, bytearray)) and len(raw_body) > 262_144:
+                raise ValueError("Index response too large")
             closest = (result.json().get("archived_snapshots") or {}).get("closest") or {}
             confirmed = closest.get("available") is True
     except (requests.RequestException, OSError, ValueError, AttributeError):

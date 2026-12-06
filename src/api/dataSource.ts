@@ -1,6 +1,5 @@
 import { ENV } from '@/config/env';
 import { connectedDataSource } from '@/connected/connectedDataSource';
-import { mockDataSource } from '@/mock/mockDataSource';
 import type { DataSource } from '@/types/api';
 
 let dataSource: DataSource | null = null;
@@ -8,7 +7,9 @@ let dataSource: DataSource | null = null;
 export function getDataSource(): DataSource {
   if (!dataSource) {
     if (ENV.DATA_SOURCE === 'mock') {
-      dataSource = mockDataSource;
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      dataSource = (require('@/mock/mockDataSource') as { mockDataSource: DataSource })
+        .mockDataSource;
     } else {
       dataSource = connectedDataSource;
     }

@@ -333,6 +333,21 @@ export const connectedDataSource: DataSource = {
           version: expectedVersion,
         }
       );
+      useWorkspaceStore.setState((prev) => ({
+        workspace: {
+          ...prev.workspace,
+          applications: prev.workspace.applications.map((item) =>
+            item.id === attemptId
+              ? {
+                  ...item,
+                  auditScore: created.score,
+                  auditPassed: created.score >= 85,
+                  missingFunderRequirements: created.missing,
+                }
+              : item
+          ),
+        },
+      }));
       return mapAuditToScan(created);
     });
   },
@@ -368,25 +383,8 @@ export const connectedDataSource: DataSource = {
     }
     return enqueueAttemptMutation(attemptId, async () => {
       const api = currentClient();
-      let attempt = await api.attempt(attemptId);
-      let expectedVersion = getAttemptVersion(attemptId) ?? attempt.version;
-      if (
-        (attempt.status === 'drafting' || attempt.status === 'review') &&
-        input.documentBody.trim() &&
-        attempt.exportNarrative !== input.documentBody
-      ) {
-        attempt = await api.patch<Attempt>('/attempts/' + encodeURIComponent(attemptId), {
-          version: expectedVersion,
-          title: attempt.title,
-          sections: attempt.sections,
-          budget: attempt.budget,
-          outputs: attempt.outputs,
-          exportNarrative: input.documentBody,
-          commitSummary: 'Save export narrative',
-        });
-        setAttemptVersion(attempt.id, attempt.version);
-        expectedVersion = attempt.version;
-      }
+      const attempt = await api.attempt(attemptId);
+      const expectedVersion = getAttemptVersion(attemptId) ?? attempt.version;
       const file = await api.post<{
         name: string;
         mime: string;

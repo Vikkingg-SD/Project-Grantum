@@ -15,6 +15,8 @@ import { BudgetChecklistCard } from '@/components/organisms/BudgetChecklistCard'
 import { ProjectVersionSelectorCard } from '@/components/organisms/ProjectVersionSelectorCard';
 import { useProposalDraft } from '@/api/hooks/useProposalDraft';
 import { useAuditStatus, useTriggerAuditScan } from '@/api/hooks/useAuditScan';
+import { usePendingSyncStore } from '@/connected/pendingDrafts';
+import { useAttemptAudits, useAttemptRevisions } from '@/connected/useConnectedHistory';
 import { useDraftStore, EMPTY_DRAFT } from '@/store/useDraftStore';
 import { useWorkbenchStore, EMPTY_WORKBENCH } from '@/store/useWorkbenchStore';
 import { useWorkspaceStore } from '@/store/useWorkspaceStore';
@@ -60,10 +62,15 @@ function AuditSession({ grantId, slotKey }: { grantId: string; slotKey: string }
   const activeRole = useWorkspaceStore((state) => state.projectRoles[activeProjectId] ?? 'owner');
   const nickname = useWorkspaceStore((state) => state.nickname);
   const work = useWorkbenchStore((state) => state.work[slotKey] ?? EMPTY_WORKBENCH);
+  const hasPendingLocalSync = usePendingSyncStore((state) =>
+    Boolean(activeApp?.id && state.entries[activeApp.id])
+  );
   const [message, setMessage] = useState('');
 
   const activeProject =
     workspace.projects.find((p) => p.id === activeProjectId) ?? workspace.projects[0];
+  const auditsQuery = useAttemptAudits(activeApp?.id, slotKey);
+  useAttemptRevisions(activeApp?.id, slotKey);
   const pinnedProfileRevisionId =
     activeApp?.profileRevisionId ?? activeProject?.currentRevisionId ?? 'latest';
   const isLocked = Boolean(
@@ -104,6 +111,10 @@ function AuditSession({ grantId, slotKey }: { grantId: string; slotKey: string }
     profileRevisionId: pinnedProfileRevisionId,
     scanStatus: scan.data?.status,
     running,
+    serverAuditCurrent:
+      ENV.DATA_SOURCE === 'api'
+        ? Boolean(activeApp?.auditPassed) && !hasPendingLocalSync && local.contentRevision === 0
+        : undefined,
   });
 
   if (!grantId || draft.isPending || draft.isError || !draft.data) {
@@ -193,6 +204,21 @@ function AuditSession({ grantId, slotKey }: { grantId: string; slotKey: string }
               ]}
             >
               <AppText variant="label">Audit run history</AppText>
+              {auditsQuery.isError ? (
+                <View style={{ gap: SPACING.xs }}>
+                  <AppText variant="caption" color="failureText" accessibilityRole="alert">
+                    {auditsQuery.error?.message ?? 'Unable to load audit history.'}
+                  </AppText>
+                  <AppButton
+                    size="sm"
+                    variant="outline"
+                    label="Retry history"
+                    onPress={() => {
+                      void auditsQuery.refetch();
+                    }}
+                  />
+                </View>
+              ) : null}
               {auditHistory.length === 0 ? (
                 <AppText variant="caption" color="muted">
                   No audit turns recorded yet. Run an audit to log turn-by-turn results.
@@ -362,6 +388,7 @@ function AuditSession({ grantId, slotKey }: { grantId: string; slotKey: string }
           canEdit={canEdit}
           canReview={canReview}
           isLocked={isLocked}
+          auditPassed={!auditStale && passed}
         />
 
         <BudgetChecklistCard slotKey={slotKey} canEdit={canEdit && !isLocked} />

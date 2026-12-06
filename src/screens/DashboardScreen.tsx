@@ -435,7 +435,7 @@ export default function DashboardScreen() {
           {active ? (
             <PressableBadge
               testID="dashboard-active-application-badge"
-              label={`${active.title} · ${active.completionPct}% done`}
+              label={`${active.title} · ${active.completionPct}% sections`}
               actionLabel="Continue chosen application"
               onPress={resumeChosenApplication}
               style={styles.profile}
