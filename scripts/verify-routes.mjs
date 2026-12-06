@@ -270,14 +270,14 @@ try {
       await expect(page).toHaveURL(url('2', 'drafting'));
       await page.getByRole('button', { name: 'My Works', exact: true }).click();
       await page.getByRole('button', { name: 'Project Profile', exact: true }).click();
-      await page.getByRole('button', { name: 'Resume last grant view', exact: true }).click();
+      await page.getByRole('button', { name: /Resume last grant view$/ }).click();
       await expect(page).toHaveURL(url('2', 'drafting'));
       await visible('Community Health Access');
       await page.getByRole('button', { name: 'Go back', exact: true }).click();
       await expect(page).toHaveURL(`${origin}/project-profile`);
       await expect(page.getByText('Staff administration', { exact: true })).toBeHidden();
       // Visit /admin explicitly, then move to /my-works -> Go back must skip /admin completely.
-      await page.getByRole('button', { name: 'Account menu', exact: true }).click();
+      await page.getByRole('button', { name: /Account menu$/ }).click();
       await page
         .getByRole('dialog', { name: 'Account menu', exact: true })
         .getByRole('button', { name: 'Staff administration', exact: true })
@@ -297,13 +297,13 @@ try {
       const back = page.getByRole('button', { name: 'Go back', exact: true });
       await expect(back).toBeDisabled();
       await page.goto(url('2', 'drafting'));
-      await page.getByRole('button', { name: 'Account menu', exact: true }).click();
+      await page.getByRole('button', { name: /Account menu$/ }).click();
       const menu = page.getByRole('dialog', { name: 'Account menu' });
       await expect(menu).toBeVisible();
       await page.keyboard.press('Escape');
       await expect(menu).toBeHidden();
       await expect(page).toHaveURL(url('2', 'drafting'));
-      await page.getByRole('button', { name: 'Account menu', exact: true }).click();
+      await page.getByRole('button', { name: /Account menu$/ }).click();
       await menu.getByRole('button', { name: 'Subscriptions & plans', exact: true }).click();
       await expect(page).toHaveURL(/\/plans\?/);
       await expect(
@@ -314,7 +314,7 @@ try {
       await expect(page).toHaveURL(url('2', 'drafting'));
       await visible('Community Health Access');
       await page.goto(url('2', 'drafting'));
-      await page.getByRole('button', { name: 'Account menu', exact: true }).click();
+      await page.getByRole('button', { name: /Account menu$/ }).click();
       await menu.getByRole('button', { name: 'Affiliate campaign', exact: true }).click();
       await expect(page).toHaveURL(/\/affiliate-campaign\?/);
       await expect(
@@ -344,7 +344,7 @@ try {
         .getByRole('button', { name: 'Subscriptions & plans overview', exact: true })
         .click();
       await expect(page).toHaveURL(/\/plans\?returnTo=%2Fsettings/);
-      await page.getByRole('button', { name: 'Account menu', exact: true }).click();
+      await page.getByRole('button', { name: /Account menu$/ }).click();
       await menu.getByRole('button', { name: 'Affiliate campaign', exact: true }).click();
       await expect(page).toHaveURL(/\/affiliate-campaign\?returnTo=%2Fsettings/);
       await page.getByRole('button', { name: 'Back to workspace', exact: true }).click();
@@ -385,7 +385,7 @@ try {
       await dismissSupportIfOpen();
       const back = page.getByRole('button', { name: 'Go back', exact: true });
       const dashboard = page.getByRole('tab', { name: 'Dashboard', exact: true });
-      const brand = page.getByRole('button', { name: 'Resume last grant view', exact: true });
+      const brand = page.getByRole('button', { name: /Resume last grant view$/ });
       await expect(back).toBeDisabled();
       const initialLength = await page.evaluate(() => window.history.length);
       await brand.click();

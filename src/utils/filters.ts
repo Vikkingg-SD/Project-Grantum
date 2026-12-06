@@ -100,7 +100,10 @@ export function filterGrants(grants: Grant[], filters: GrantFilters): Grant[] {
         .toLowerCase();
       if (!haystack.includes(q)) return false;
     }
-    if (regions.length > 0 && !regions.some((r) => grant.region.includes(r))) {
+    if (
+      regions.length > 0 &&
+      !regions.some((r) => grant.region.toLowerCase().includes(r.toLowerCase()))
+    ) {
       return false;
     }
     if (categories.length > 0) {

@@ -83,7 +83,7 @@ def me():
 
 @routes.patch("/auth/me")
 def save_settings():
-    actor = account()
+    actor = account(lock=True)
     payload = parse(AccountSettings)
     actor.display_name = payload.displayName
     actor.profile_completed = True
@@ -96,10 +96,13 @@ def save_settings():
     if payload.digestEnabled is not None:
         actor.digest_enabled = payload.digestEnabled
     if payload.preferences is not None:
-        actor.preferences = {
-            **(actor.preferences or {}),
-            **payload.preferences.model_dump(exclude_none=True),
-        }
+        merged_prefs = dict(actor.preferences or {})
+        for key, value in payload.preferences.model_dump(exclude_unset=True).items():
+            if value is None:
+                merged_prefs.pop(key, None)
+            else:
+                merged_prefs[key] = value
+        actor.preferences = merged_prefs
     return account_view(actor)
 
 
@@ -240,30 +243,28 @@ def delete_account():
             )
             .values(actor_id=None)
         )
-        shared_attempt_ids = g.db.scalars(
-            select(Attempt.id).where(Attempt.project_id.in_(shared_project_ids))
-        ).all()
-        if shared_attempt_ids:
+        for pid in shared_project_ids:
+            project_attempts = g.db.scalars(
+                select(Attempt.id).where(Attempt.project_id == pid)
+            ).all()
+            if not project_attempts:
+                continue
             g.db.execute(
                 delete(AttemptTask).where(
-                    AttemptTask.attempt_id.in_(shared_attempt_ids),
+                    AttemptTask.attempt_id.in_(project_attempts),
                     AttemptTask.updated_by == actor.id,
                 )
             )
             survivor = g.db.scalar(
                 select(Membership.account_id)
-                .where(
-                    Membership.project_id.in_(shared_project_ids),
-                    Membership.account_id != actor.id,
-                )
+                .where(Membership.project_id == pid, Membership.account_id != actor.id)
+                .order_by(Membership.account_id)
                 .limit(1)
             )
             if survivor:
                 g.db.execute(
                     update(Revision)
-                    .where(
-                        Revision.attempt_id.in_(shared_attempt_ids), Revision.actor_id == actor.id
-                    )
+                    .where(Revision.attempt_id.in_(project_attempts), Revision.actor_id == actor.id)
                     .values(actor_id=survivor)
                 )
 
@@ -292,6 +293,28 @@ def delete_account():
         update(ProjectRevision).where(ProjectRevision.actor_id == actor.id).values(actor_id=None)
     )
     g.db.execute(delete(AttemptTask).where(AttemptTask.updated_by == actor.id))
+    remaining_revisions = g.db.execute(
+        select(Revision.attempt_id, Attempt.project_id)
+        .join(Attempt, Attempt.id == Revision.attempt_id)
+        .where(Revision.actor_id == actor.id)
+        .distinct()
+    ).all()
+    for att_id, pid in remaining_revisions:
+        fallback_owner = g.db.scalar(
+            select(Membership.account_id)
+            .where(Membership.project_id == pid, Membership.account_id != actor.id)
+            .limit(1)
+        )
+        if fallback_owner:
+            g.db.execute(
+                update(Revision)
+                .where(Revision.attempt_id == att_id, Revision.actor_id == actor.id)
+                .values(actor_id=fallback_owner)
+            )
+        else:
+            g.db.execute(
+                delete(Revision).where(Revision.attempt_id == att_id, Revision.actor_id == actor.id)
+            )
     g.db.execute(update(Bounty).where(Bounty.reviewed_by == actor.id).values(reviewed_by=None))
     g.db.execute(delete(Bounty).where(Bounty.account_id == actor.id))
     g.db.execute(delete(SavedGrant).where(SavedGrant.account_id == actor.id))
@@ -390,18 +413,34 @@ def grants():
                 Opportunity.title.icontains(term, autoescape=True),
                 Opportunity.summary.icontains(term, autoescape=True),
                 Opportunity.funder.icontains(term, autoescape=True),
+                Opportunity.region.icontains(term, autoescape=True),
+                Opportunity.category.icontains(term, autoescape=True),
+                Opportunity.stage.icontains(term, autoescape=True),
+                Opportunity.participation.icontains(term, autoescape=True),
+                Opportunity.team_size.icontains(term, autoescape=True),
             )
         )
+    region_values = [v.strip()[:120] for v in request.args.getlist("region")[:10] if v.strip()]
+    if region_values:
+        query = query.where(
+            or_(*(Opportunity.region.icontains(val, autoescape=True) for val in region_values))
+        )
     for param, col_name in (
-        ("region", "region"),
         ("category", "category"),
         ("stage", "stage"),
-        ("participation", "participation"),
         ("teamSize", "team_size"),
     ):
-        values = request.args.getlist(param)[:10]
+        values = [v.strip()[:120] for v in request.args.getlist(param)[:10] if v.strip()]
         if values:
-            query = query.where(getattr(Opportunity, col_name).in_([v[:120] for v in values]))
+            query = query.where(getattr(Opportunity, col_name).in_(values))
+    participation_values = [
+        v.strip()[:120] for v in request.args.getlist("participation")[:10] if v.strip()
+    ]
+    if participation_values:
+        expanded_participation = set(participation_values)
+        if any(v in {"Solo", "Consortium"} for v in participation_values):
+            expanded_participation.add("Either")
+        query = query.where(Opportunity.participation.in_(list(expanded_participation)))
     saved_filter = request.args.get("saved", "").strip().lower() in {"1", "true", "yes"}
     if saved_filter:
         actor = account()
@@ -668,9 +707,16 @@ def save_project(project_id):
         "archived": payload.archived,
     }
     if any(getattr(project, key) != value for key, value in values.items()):
+        profile_changed = any(
+            getattr(project, key) != value
+            for key, value in values.items()
+            if key in {"name", "description", "region", "legal_entity", "project_type", "dossier"}
+        )
         for key, value in values.items():
             setattr(project, key, value)
         project.archived_at = datetime.now(UTC) if payload.archived else None
+        if profile_changed:
+            project.profile_audit = None
         project.version += 1
         write_project_revision(project, actor, payload.changeSummary)
     membership = g.db.get(Membership, (project.id, actor.id))
@@ -733,6 +779,7 @@ def restore_project_revision(project_id, version):
     project.legal_entity = entry.snapshot["legalEntity"]
     project.project_type = entry.snapshot.get("projectType", project.project_type)
     project.dossier = entry.snapshot.get("dossier", {})
+    project.profile_audit = None
     project.version += 1
     write_project_revision(project, actor, f"Restored revision #{version}")
     membership = g.db.get(Membership, (project.id, actor.id))

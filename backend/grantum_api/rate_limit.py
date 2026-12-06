@@ -17,7 +17,11 @@ class SlidingWindowLimiter:
         cutoff = now - self.window_seconds
         with self._lock:
             bucket = self._buckets.get(key)
-            if bucket is None:
+            if bucket is not None:
+                # Refresh insertion order so active keys remain at the tail for LRU eviction.
+                del self._buckets[key]
+                self._buckets[key] = bucket
+            else:
                 bucket = deque()
                 self._buckets[key] = bucket
             while bucket and bucket[0] <= cutoff:
@@ -30,4 +34,7 @@ class SlidingWindowLimiter:
                 stale = [k for k, q in self._buckets.items() if not q or q[-1] <= cutoff]
                 for k in stale:
                     del self._buckets[k]
+                while len(self._buckets) > 4096:
+                    oldest_key = next(iter(self._buckets))
+                    del self._buckets[oldest_key]
             return True, 0

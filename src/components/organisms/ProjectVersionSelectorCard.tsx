@@ -2,6 +2,8 @@ import React, { useMemo, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { useQueryClient } from '@tanstack/react-query';
 import { useConnectedSession } from '@/connected/ConnectedSessionProvider';
+import { usePendingSyncStore } from '@/connected/pendingDrafts';
+import { useAttemptRevisions, useProjectRevisions } from '@/connected/useConnectedHistory';
 import {
   parseProjectRevisionVersion,
   restoreConnectedAttemptVersion,
@@ -19,7 +21,9 @@ import { useEscapeDismiss } from '@/hooks/useEscapeDismiss';
 import { useTheme } from '@/hooks/useTheme';
 import type { ActiveSectionItem } from '@/hooks/useApplicationAuditState';
 import { useDraftStore } from '@/store/useDraftStore';
+import { useBudgetStore } from '@/store/useBudgetStore';
 import { useWorkbenchStore, EMPTY_WORKBENCH } from '@/store/useWorkbenchStore';
+import { buildDefaultBudgetRecord, evaluateWorkSlotBudget } from '@/utils/budget';
 import { useWorkspaceStore } from '@/store/useWorkspaceStore';
 import { useProgressStore } from '@/store/useProgressStore';
 import {
@@ -42,6 +46,7 @@ export interface ProjectVersionSelectorCardProps {
   canEdit: boolean;
   canReview: boolean;
   isLocked?: boolean;
+  auditPassed?: boolean;
 }
 
 export function ProjectVersionSelectorCard({
@@ -53,6 +58,7 @@ export function ProjectVersionSelectorCard({
   canEdit,
   canReview,
   isLocked = false,
+  auditPassed = false,
 }: ProjectVersionSelectorCardProps) {
   const canEditSlot = canEdit && !isLocked;
   const canReviewSlot = canReview && !isLocked;
@@ -90,6 +96,27 @@ export function ProjectVersionSelectorCard({
     workspace.applications.find(
       (app) => app.projectId === activeProjectId && app.grantId === grantId
     );
+  const projectRevisionsQuery = useProjectRevisions(activeProject?.id ?? activeProjectId);
+  const attemptRevisionsQuery = useAttemptRevisions(activeApp?.id, slotKey);
+  const hasPendingLocalSync = usePendingSyncStore((state) =>
+    Boolean(activeApp?.id && state.entries[activeApp.id])
+  );
+  const budgetRecords = useBudgetStore((state) => state.records);
+  const budgetEval = useMemo(
+    () => evaluateWorkSlotBudget(budgetRecords[slotKey] ?? buildDefaultBudgetRecord(slotKey)),
+    [budgetRecords, slotKey]
+  );
+  const budgetHealthyLocal =
+    !budgetEval.capExceeded && !budgetEval.overheadExceeded && budgetEval.unresolvedCount === 0;
+  const effectiveBudgetHealthy = (activeApp?.budgetHealthy ?? true) && budgetHealthyLocal;
+  const effectiveBudgetIssue =
+    activeApp?.budgetIssue ||
+    (budgetEval.capExceeded || budgetEval.overheadExceeded || budgetEval.unresolvedCount > 0
+      ? budgetEval.statusLabel
+      : null);
+  const effectiveAuditPassed = isApiMode
+    ? Boolean(activeApp?.auditPassed ?? auditPassed) && !hasPendingLocalSync
+    : null;
   const pinnedProfileRevisionId =
     activeApp?.profileRevisionId ?? activeProject?.currentRevisionId ?? 'latest';
   const projectRevisions = useMemo(
@@ -98,6 +125,10 @@ export function ProjectVersionSelectorCard({
   );
   const syncLag = activeApp ? getProfileSyncLag(workspace, activeApp.id) : 0;
   const slotAudit = useMemo(() => evaluateWorkSlotAudit(work, syncLag), [syncLag, work]);
+  const missingFunder = useMemo(
+    () => activeApp?.missingFunderRequirements ?? [],
+    [activeApp?.missingFunderRequirements]
+  );
   const finishReview = useMemo(
     () =>
       evaluateFinishReview({
@@ -107,10 +138,18 @@ export function ProjectVersionSelectorCard({
         approvedRequirements: slotAudit.approvedRequirements,
         totalRequirements: slotAudit.totalRequirements,
         syncLag,
+        missingFunderRequirements: missingFunder,
+        auditPassed: effectiveAuditPassed,
+        budgetHealthy: effectiveBudgetHealthy,
+        budgetIssue: effectiveBudgetIssue,
       }),
     [
       activeApp?.status,
+      effectiveAuditPassed,
+      effectiveBudgetHealthy,
+      effectiveBudgetIssue,
       filledSections.length,
+      missingFunder,
       sectionItems.length,
       slotAudit.approvedRequirements,
       slotAudit.totalRequirements,
@@ -491,10 +530,33 @@ export function ProjectVersionSelectorCard({
 
       <AppText variant="body">
         • Sections filled: {filledSections.length}/{sectionItems.length}
+        {missingFunder.length > 0 ? ` (${missingFunder.length} funder req missing)` : ''}
         {'\n'}• Requirement Matrix Approvals: {slotAudit.approvedRequirements}/
         {slotAudit.totalRequirements} approved
-        {'\n'}• Finish review checks: {finishReview.passedCount}/{finishReview.totalCount} ready
+        {'\n'}• Finish review checks: {finishReview.passedCount}/{finishReview.totalCount}{' '}
+        {finishReview.allChecksMet ? 'ready' : 'checks met'}
       </AppText>
+      {projectRevisionsQuery.isError || attemptRevisionsQuery.isError ? (
+        <View style={styles.chipsRow}>
+          <AppText variant="caption" color="failureText" accessibilityRole="alert">
+            Some revision history could not be loaded.
+          </AppText>
+          <AppButton
+            size="sm"
+            variant="outline"
+            label="Retry revisions"
+            onPress={() => {
+              if (projectRevisionsQuery.isError) void projectRevisionsQuery.refetch();
+              if (attemptRevisionsQuery.isError) void attemptRevisionsQuery.refetch();
+            }}
+          />
+        </View>
+      ) : null}
+      {!finishReview.allChecksMet && activeApp ? (
+        <AppText variant="caption" color="failureText" accessibilityLiveRegion="polite">
+          Ready blocked: {finishReview.blockers.join(' · ')}
+        </AppText>
+      ) : null}
       <AppButton
         size="sm"
         variant="ghost"
@@ -568,6 +630,9 @@ export function ProjectVersionSelectorCard({
               !finishReview.canTransition ||
               (!canEditSlot && !canReviewSlot) ||
               !allSectionsFilled ||
+              missingFunder.length > 0 ||
+              !effectiveBudgetHealthy ||
+              (isApiMode && !effectiveAuditPassed) ||
               finishReview.status === 'ready'
             }
             onPress={() => {

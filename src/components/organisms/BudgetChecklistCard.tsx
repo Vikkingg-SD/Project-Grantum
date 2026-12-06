@@ -59,13 +59,26 @@ export function BudgetChecklistCard({ slotKey, canEdit }: BudgetChecklistCardPro
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
-  const syncBudgetRemote = (summary: string) => {
-    if (!isApiMode || !api) return;
+  const syncBudgetRemote = (summary: string, savedMessage: string) => {
+    if (!isApiMode || !api) {
+      setNotice(savedMessage);
+      return;
+    }
     const attemptId = resolveAttemptIdForSlot(slotKey);
-    if (!attemptId) return;
-    void syncConnectedAttemptWorkbench(api, queryClient, attemptId, slotKey, summary).catch(
-      (e: unknown) => setError(e instanceof Error ? e.message : 'Unable to save budget changes.')
-    );
+    if (!attemptId) {
+      setNotice(savedMessage);
+      return;
+    }
+    setNotice('');
+    void syncConnectedAttemptWorkbench(api, queryClient, attemptId, slotKey, summary)
+      .then(() => {
+        setError('');
+        setNotice(savedMessage);
+      })
+      .catch((e: unknown) => {
+        setNotice('');
+        setError(e instanceof Error ? e.message : 'Unable to save budget changes.');
+      });
   };
 
   return (
@@ -152,8 +165,10 @@ export function BudgetChecklistCard({ slotKey, canEdit }: BudgetChecklistCardPro
             });
             setCapEdits({ slotKey });
             setError('');
-            setNotice('Budget caps and overhead settings updated.');
-            syncBudgetRemote('Updated budget caps and overhead settings');
+            syncBudgetRemote(
+              'Updated budget caps and overhead settings',
+              'Budget caps and overhead settings updated.'
+            );
           }}
         />
       </View>
@@ -197,8 +212,10 @@ export function BudgetChecklistCard({ slotKey, canEdit }: BudgetChecklistCardPro
                   message: `Removed budget line: ${line.description}`,
                 });
                 setError('');
-                setNotice(`Removed "${line.description}" from itemized budget.`);
-                syncBudgetRemote(`Removed budget line: ${line.description}`);
+                syncBudgetRemote(
+                  `Removed budget line: ${line.description}`,
+                  `Removed "${line.description}" from itemized budget.`
+                );
               }}
             />
           </View>
@@ -259,8 +276,10 @@ export function BudgetChecklistCard({ slotKey, canEdit }: BudgetChecklistCardPro
               setNewQuantity('1');
               setNewUnitRate('');
               setError('');
-              setNotice('Added budget line item.');
-              syncBudgetRemote(`Added budget line: ${newDescription.trim()}`);
+              syncBudgetRemote(
+                `Added budget line: ${newDescription.trim()}`,
+                'Added budget line item.'
+              );
             } catch (e) {
               setNotice('');
               setError(e instanceof Error ? e.message : 'Unable to add budget line item.');

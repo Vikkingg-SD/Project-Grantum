@@ -3,7 +3,7 @@ from uuid import uuid4
 
 from flask import Flask, abort, current_app, g, jsonify, request
 from sqlalchemy import create_engine, text
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import DataError, IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -101,8 +101,27 @@ def create_app(settings=None, *, test_verifier=None):
     def request_error(exception):
         return error(exception.code, exception.description)
 
+    @app.errorhandler(IntegrityError)
+    def integrity_error(_exc):
+        session = g.get("db")
+        if session is not None:
+            session.rollback()
+        return error(
+            409, "The resource changed or is still referenced elsewhere. Reload and try again."
+        )
+
+    @app.errorhandler(DataError)
+    def data_error(_exc):
+        session = g.get("db")
+        if session is not None:
+            session.rollback()
+        return error(422, "Check the text and field values before saving.")
+
     @app.errorhandler(SQLAlchemyError)
     def database_error(_exc):
+        session = g.get("db")
+        if session is not None:
+            session.rollback()
         app.logger.error("Database operation failed for request %s", g.get("request_id"))
         return error(503, "The database is temporarily unavailable.")
 

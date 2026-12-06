@@ -26,6 +26,11 @@ export interface AppButtonProps {
   style?: StyleProp<ViewStyle>;
   expanded?: boolean;
   selected?: boolean;
+  role?: 'button' | 'tab';
+  id?: string;
+  ariaControls?: string;
+  tabIndex?: number;
+  onKeyDown?: (event: unknown) => void;
 }
 
 export function AppButton({
@@ -41,6 +46,11 @@ export function AppButton({
   style,
   expanded,
   selected,
+  role = 'button',
+  id,
+  ariaControls,
+  tabIndex,
+  onKeyDown,
 }: AppButtonProps) {
   const mode = useThemeStore((s) => s.mode);
   const theme = PALETTE[mode];
@@ -103,16 +113,29 @@ export function AppButton({
     return 'main';
   };
 
+  const webTabProps: Record<string, unknown> =
+    Platform.OS === 'web'
+      ? {
+          ...(id ? { id } : {}),
+          ...(tabIndex !== undefined ? { tabIndex } : {}),
+          ...(onKeyDown ? { onKeyDown } : {}),
+        }
+      : {};
+
   return (
     <Pressable
-      accessibilityRole="button"
+      nativeID={id}
+      accessibilityRole={role}
       aria-expanded={expanded}
+      aria-controls={ariaControls}
       accessibilityLabel={accessibilityLabel ?? label}
       accessibilityState={{ disabled: disabled || isLoading, busy: isLoading, expanded, selected }}
       aria-busy={isLoading}
-      aria-pressed={Platform.OS === 'web' ? selected : undefined}
+      aria-selected={role === 'tab' ? Boolean(selected) : undefined}
+      aria-pressed={Platform.OS === 'web' && role !== 'tab' ? selected : undefined}
       onPress={onPress}
       disabled={disabled || isLoading}
+      {...webTabProps}
       style={({ pressed }) => [
         styles.base,
         Platform.OS === 'web' && !reduceMotion && webPressTransition,

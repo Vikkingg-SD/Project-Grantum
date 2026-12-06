@@ -19,7 +19,11 @@ import type {
   ProjectProfileAuditRecord,
 } from '@/types/workspace';
 import type { WorkSlotBudgetRecord } from '@/utils/budget';
-import { parseNonNegativeAmount, parsePositiveQuantity } from '@/utils/budget';
+import {
+  buildDefaultBudgetRecord,
+  parseNonNegativeAmount,
+  parsePositiveQuantity,
+} from '@/utils/budget';
 import { emptyWorkbench, type DraftWorkbench } from '@/utils/drafting';
 import type { GrantPreflightRecord } from '@/utils/eligibilityPreflight';
 import { parseVaultDocs, PROFILE_FIELD_DEFINITIONS } from '@/utils/profileAudit';
@@ -54,6 +58,7 @@ import type {
   WorkplanTask,
   WorkStatus,
 } from './api';
+import { usePendingSyncStore, type PendingDraftRecord } from './pendingDrafts';
 import {
   createRequestUuid,
   enqueueAttemptMutation,
@@ -65,23 +70,6 @@ import {
   setProjectVersion,
   STANDALONE_GRANT_ID,
 } from './serverVersions';
-
-async function mapConcurrent<T, R>(
-  items: readonly T[],
-  limit: number,
-  worker: (item: T) => Promise<R>
-): Promise<R[]> {
-  const results: R[] = new Array(items.length);
-  let cursor = 0;
-  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (cursor < items.length) {
-      const index = cursor++;
-      results[index] = await worker(items[index]);
-    }
-  });
-  await Promise.all(runners);
-  return results;
-}
 
 export function normalizeProjectKind(raw?: string | null): ProjectKind {
   switch (raw) {
@@ -234,6 +222,90 @@ export function mapBackendAttemptToBundle(attempt: Attempt): ApplicationBundle {
           receiptReference: attempt.receipt,
         }
       : null,
+    backendStatus: attempt.status,
+    decisionReference: attempt.decisionReference,
+    funderRequirements: attempt.funderRequirements ?? attempt.requirements,
+    missingFunderRequirements: attempt.missingFunderRequirements ?? [],
+    completionPct: attempt.completionPct,
+    workingOutlineCompletionPct: attempt.workingOutlineCompletionPct,
+    budgetHealthy: attempt.budgetHealthy,
+    budgetIssue: attempt.budgetIssue ?? null,
+    auditScore: attempt.auditScore ?? null,
+    auditPassed: attempt.auditPassed,
+  };
+}
+
+export function mapAttemptRevisionsAndAuditsToWorkbench(
+  attemptId: string,
+  base: DraftWorkbench,
+  revisions?: Revision[],
+  audits?: Audit[]
+): DraftWorkbench {
+  const outputs = base.outputs.length > 0 ? base.outputs : (['application'] as OutputKind[]);
+  const versions = revisions
+    ? revisions.map((rev) => {
+        const snapSections = Array.isArray(
+          (rev.snapshot as { sections?: { name: string; text: string; id?: string }[] } | undefined)
+            ?.sections
+        )
+          ? (
+              rev.snapshot as {
+                sections: {
+                  id?: string;
+                  name: string;
+                  text: string;
+                  evidence?: string;
+                  description?: string;
+                  isCustom?: boolean;
+                }[];
+              }
+            ).sections.map((sec, idx) => ({
+              id: sec.id ?? `rev-${rev.version}-sec-${idx + 1}`,
+              title: sec.name,
+              text: sec.text,
+              evidence: sec.evidence ?? '',
+              description: sec.description,
+              isCustom: sec.isCustom,
+            }))
+          : base.sections;
+        return {
+          id: `${attemptId}-rev-${rev.version}`,
+          createdAt: rev.createdAt,
+          summary: rev.summary || `Revision v${rev.version} (${rev.status})`,
+          author: rev.authorName || 'Team member',
+          sections: snapSections,
+          outputs,
+        };
+      })
+    : base.versions;
+
+  const auditHistory = audits
+    ? audits.map((audit, index) => {
+        const passed = audit.missing.length === 0 && audit.score >= 85;
+        return {
+          id: audit.id,
+          turn: audits.length - index,
+          timestamp: audit.createdAt,
+          status: (passed ? 'passed' : 'failed') as 'passed' | 'failed',
+          statusLabel: (passed ? 'Checklist check passed' : 'Action required') as
+            'Checklist check passed' | 'Action required',
+          confidenceScore: audit.score,
+          missingSections: audit.missing,
+          message: passed
+            ? `Checklist verified at ${audit.score}%.`
+            : `Missing sections: ${audit.missing.join(', ') || 'Incomplete content'}`,
+          signature: passed ? (base.auditedSignature ?? '') : '',
+          profileRevisionId: 'latest',
+          sectionVersionId: `${attemptId}-rev-${audit.version}`,
+        };
+      })
+    : base.auditHistory;
+
+  return {
+    ...base,
+    versions,
+    auditHistory,
+    auditedSignature: base.auditedSignature ?? null,
   };
 }
 
@@ -325,7 +397,7 @@ export function mapBackendAttemptToWorkbench(
     })),
     versions,
     auditHistory,
-    auditedSignature: meta.auditedSignature ?? (audits[0]?.current ? `v${attempt.version}` : null),
+    auditedSignature: meta.auditedSignature ?? null,
     submissions: attempt.receipt
       ? [
           {
@@ -387,7 +459,7 @@ export function mapBackendBountyToSourceSuggestion(bounty: Bounty): SourceSugges
   };
 }
 
-function mapTasksToProgressRecord(
+export function mapTasksToProgressRecord(
   slotKey: string,
   attempt: Attempt,
   tasks: WorkplanTask[]
@@ -448,21 +520,13 @@ export async function hydrateConnectedWorkspace(
       api.get<Notice[]>('/notifications').catch(() => [] as Notice[]),
     ]);
 
-  const projectRevisionsMap = new Map<string, ProjectRevision[]>();
-  await mapConcurrent(projectsList, 4, async (proj) => {
-    setProjectVersion(proj.id, proj.version);
-    const revs = await api.get<ProjectRevision[]>(
-      `/projects/${encodeURIComponent(proj.id)}/revisions`
-    );
-    projectRevisionsMap.set(proj.id, revs);
-  });
-
   const mappedProjects: ProjectProfile[] = [];
   const mappedRevisions: ProfileRevision[] = [];
   const projectRoles: Record<string, CoWorkRole> = {};
   const profileAudits: Record<string, ProjectProfileAuditRecord> = {};
 
   for (const proj of projectsList) {
+    setProjectVersion(proj.id, proj.version);
     const revId = encodeProjectRevisionId(proj.id, proj.version);
     mappedProjects.push({
       id: proj.id,
@@ -472,34 +536,16 @@ export async function hydrateConnectedWorkspace(
       archivedAt: proj.archivedAt ?? (proj.archived ? new Date().toISOString() : null),
     });
     projectRoles[proj.id] = proj.role;
-    const revs = projectRevisionsMap.get(proj.id) ?? [];
-    if (revs.length > 0) {
-      revs.forEach((rev, index) => {
-        const revVerId = encodeProjectRevisionId(proj.id, rev.version);
-        const parent = revs[index + 1]
-          ? encodeProjectRevisionId(proj.id, revs[index + 1].version)
-          : null;
-        mappedRevisions.push({
-          id: revVerId,
-          projectId: proj.id,
-          parentRevisionId: parent,
-          authorId: rev.actorId ?? session.id,
-          createdAt: rev.createdAt,
-          summary: rev.summary || `Revision v${rev.version}`,
-          fields: projectDossierToFields(proj, rev),
-        });
-      });
-    } else {
-      mappedRevisions.push({
-        id: revId,
-        projectId: proj.id,
-        parentRevisionId: null,
-        authorId: session.id,
-        createdAt: new Date().toISOString(),
-        summary: 'Current project profile',
-        fields: projectDossierToFields(proj),
-      });
-    }
+    mappedRevisions.push({
+      id: revId,
+      projectId: proj.id,
+      parentRevisionId:
+        proj.version > 1 ? encodeProjectRevisionId(proj.id, proj.version - 1) : null,
+      authorId: session.id,
+      createdAt: new Date().toISOString(),
+      summary: proj.version > 1 ? `Revision v${proj.version}` : 'Current project profile',
+      fields: projectDossierToFields(proj),
+    });
     const mappedAudit = mapProfileAuditFromBackend(
       proj.id,
       revId,
@@ -523,18 +569,13 @@ export async function hydrateConnectedWorkspace(
   const progressRecords: Record<string, WorkSlotProgressRecord> = {};
   const preflightRecords: Record<string, GrantPreflightRecord> = {};
   const awardedApplicationIds: string[] = [];
+  const hydratedPending = usePendingSyncStore.getState().hydratePendingForUser(session.id);
 
-  await mapConcurrent(attemptsList, 4, async (attempt) => {
+  for (const attempt of attemptsList) {
     setAttemptVersion(attempt.id, attempt.version);
-    const [revs, audits, tasks] = await Promise.all([
-      api.get<Revision[]>(`/attempts/${encodeURIComponent(attempt.id)}/revisions`),
-      api.get<Audit[]>(`/attempts/${encodeURIComponent(attempt.id)}/audits`),
-      api.get<WorkplanTask[]>(`/attempts/${encodeURIComponent(attempt.id)}/tasks`),
-    ]);
     const bundle = mapBackendAttemptToBundle(attempt);
     const slotKey = applicationWorkKey(workspace, bundle);
-    workMap[slotKey] = mapBackendAttemptToWorkbench(attempt, revs, audits);
-    progressRecords[slotKey] = mapTasksToProgressRecord(slotKey, attempt, tasks);
+    let wb = mapBackendAttemptToWorkbench(attempt, [], []);
     if (attempt.workbenchMeta?.budgetConfig) {
       const cfg = attempt.workbenchMeta.budgetConfig;
       budgetRecords[slotKey] = {
@@ -546,6 +587,38 @@ export async function hydrateConnectedWorkspace(
         updatedAt: attempt.updatedAt,
       };
     }
+
+    const pending = hydratedPending[attempt.id];
+    if (pending) {
+      const isConflict = attempt.version !== pending.baseVersion || pending.isConflict;
+      wb = {
+        ...wb,
+        sections: pending.snapshot.sections.length > 0 ? pending.snapshot.sections : wb.sections,
+        outputs: pending.snapshot.outputs.length > 0 ? pending.snapshot.outputs : wb.outputs,
+        kind: pending.snapshot.templateKind ?? wb.kind,
+        templateApplied: pending.snapshot.templateApplied ?? wb.templateApplied,
+        removedCatalogSections:
+          pending.snapshot.removedCatalogSections ?? wb.removedCatalogSections,
+      };
+      if (pending.snapshot.budgetRecord) {
+        budgetRecords[slotKey] = {
+          ...pending.snapshot.budgetRecord,
+          slotKey,
+        };
+      }
+      if (isConflict && !pending.isConflict) {
+        usePendingSyncStore
+          .getState()
+          .markError(
+            attempt.id,
+            `Server revision advanced to v${attempt.version} while local edits from v${pending.baseVersion} were unsynced.`,
+            true
+          );
+      }
+    }
+
+    workMap[slotKey] = wb;
+    progressRecords[slotKey] = mapTasksToProgressRecord(slotKey, attempt, []);
     const rawPreflight = attempt.workbenchMeta?.preflight as GrantPreflightRecord | undefined;
     if (rawPreflight?.scopeKey) {
       preflightRecords[rawPreflight.scopeKey] = rawPreflight;
@@ -553,7 +626,7 @@ export async function hydrateConnectedWorkspace(
     if (attempt.status === 'awarded') {
       awardedApplicationIds.push(attempt.id);
     }
-  });
+  }
 
   for (const bounty of [...ownBounties, ...staffBounties]) {
     setBountyVersion(bounty.id, bounty.version);
@@ -624,15 +697,49 @@ export async function hydrateConnectedWorkspace(
     status: 'device-saved',
     submitting: false,
   });
-  useDraftStore.setState({
-    lastGrantId: validChosenApp
-      ? (bundles.find((b) => b.id === validChosenApp)?.grantId ?? null)
-      : null,
+  useDraftStore.setState((prev) => {
+    const nextDrafts = { ...prev.drafts };
+    for (const attempt of attemptsList) {
+      const pending = hydratedPending[attempt.id];
+      if (pending?.snapshot.exportDocument) {
+        const slotKey = applicationWorkKey(workspace, mapBackendAttemptToBundle(attempt));
+        const cur = nextDrafts[slotKey] ?? {
+          exportDocument: '',
+          contentRevision: 0,
+          auditedSignature: null,
+        };
+        nextDrafts[slotKey] = {
+          ...cur,
+          exportDocument: pending.snapshot.exportDocument,
+        };
+      }
+    }
+    return {
+      drafts: nextDrafts,
+      lastGrantId: validChosenApp
+        ? (bundles.find((b) => b.id === validChosenApp)?.grantId ?? null)
+        : null,
+    };
   });
 
   queryClient.setQueryData(['connected', 'notices'], notices);
   queryClient.setQueryData(['connected', 'staff-bounties'], staffBountyEntries);
   queryClient.setQueryData<ConnectedGrant[]>(['connected', 'raw-grants'], grantsList);
+  queryClient.setQueryData(
+    queryKeys.grants(),
+    grantsList.map((g) => ({
+      id: g.id,
+      title: g.title,
+      funder: g.funder,
+      deadline: g.deadline,
+      amount: g.amount,
+      matchPct: g.comparison?.computedScore ?? g.matchPct ?? 0,
+      region: g.region,
+      stage: g.stage,
+      participation: g.participation,
+      teamSize: g.teamSize,
+    }))
+  );
 }
 
 export async function saveConnectedPersonalSettings(
@@ -791,9 +898,11 @@ export async function saveConnectedProject(
     `/projects/${encodeURIComponent(saved.id)}/revisions`
   );
   mergeProjectIntoWorkspace(saved, revs, session.id, session.displayName || 'Founder');
+  queryClient.setQueryData(['connected', 'project-revisions', saved.id], revs);
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: queryKeys.dashboard }),
     queryClient.invalidateQueries({ queryKey: ['grants'] }),
+    queryClient.invalidateQueries({ queryKey: ['connected', 'project-revisions', saved.id] }),
   ]);
   return saved;
 }
@@ -815,9 +924,11 @@ export async function auditConnectedProject(
     `/projects/${encodeURIComponent(updated.id)}/revisions`
   );
   mergeProjectIntoWorkspace(updated, revs, session.id, session.displayName || 'Founder');
+  queryClient.setQueryData(['connected', 'project-revisions', updated.id], revs);
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: queryKeys.dashboard }),
     queryClient.invalidateQueries({ queryKey: ['grants'] }),
+    queryClient.invalidateQueries({ queryKey: ['connected', 'project-revisions', updated.id] }),
   ]);
   return updated;
 }
@@ -847,7 +958,11 @@ export async function toggleConnectedArchiveProject(
     `/projects/${encodeURIComponent(updated.id)}/revisions`
   );
   mergeProjectIntoWorkspace(updated, revs, session.id, session.displayName || 'Founder');
-  await queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
+  queryClient.setQueryData(['connected', 'project-revisions', updated.id], revs);
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: queryKeys.dashboard }),
+    queryClient.invalidateQueries({ queryKey: ['connected', 'project-revisions', updated.id] }),
+  ]);
   return updated;
 }
 
@@ -1019,6 +1134,13 @@ export async function syncConnectedAttemptProfile(
       },
     }));
     await queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
+    const grantKey = updated.grantId ?? STANDALONE_GRANT_ID;
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.award(grantKey) }),
+      queryClient.invalidateQueries({ queryKey: ['connected', 'attempt-tasks', attemptId] }),
+      queryClient.invalidateQueries({ queryKey: ['connected', 'attempt-revisions', attemptId] }),
+      queryClient.invalidateQueries({ queryKey: ['connected', 'attempt-audits', attemptId] }),
+    ]);
     return updated;
   });
 }
@@ -1053,6 +1175,13 @@ export async function transitionConnectedAttemptStatus(
           : prev.awardedApplicationIds,
     }));
     await queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
+    const grantKey = updated.grantId ?? STANDALONE_GRANT_ID;
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.award(grantKey) }),
+      queryClient.invalidateQueries({ queryKey: ['connected', 'attempt-tasks', attemptId] }),
+      queryClient.invalidateQueries({ queryKey: ['connected', 'attempt-revisions', attemptId] }),
+      queryClient.invalidateQueries({ queryKey: ['connected', 'attempt-audits', attemptId] }),
+    ]);
     return updated;
   });
 }
@@ -1067,6 +1196,8 @@ export function resolveAttemptIdForSlot(slotKey: string): string | null {
   return matched?.id ?? null;
 }
 
+const attemptSyncSeq = new Map<string, number>();
+
 export async function syncConnectedAttemptWorkbench(
   api: ConnectedClient,
   queryClient: QueryClient,
@@ -1074,6 +1205,47 @@ export async function syncConnectedAttemptWorkbench(
   slotKey: string,
   commitSummary = ''
 ): Promise<Attempt> {
+  const uid = useWorkspaceStore.getState().userId || '';
+  const seq = (attemptSyncSeq.get(attemptId) ?? 0) + 1;
+  attemptSyncSeq.set(attemptId, seq);
+  const buildPendingRecord = (
+    baseVersion: number,
+    message: string,
+    status: PendingDraftRecord['status'],
+    isConflict = false
+  ): PendingDraftRecord => {
+    const workNow = useWorkbenchStore.getState().work[slotKey];
+    const budgetNow = useBudgetStore.getState().records[slotKey];
+    const draftNow = useDraftStore.getState().drafts[slotKey];
+    return {
+      uid,
+      attemptId,
+      slotKey,
+      baseVersion,
+      updatedAt: new Date().toISOString(),
+      commitSummary,
+      status,
+      lastError: message,
+      isConflict,
+      snapshot: {
+        sections: workNow?.sections ?? [],
+        outputs: workNow?.outputs ?? ['application'],
+        templateKind: workNow?.kind,
+        templateApplied: workNow?.templateApplied,
+        removedCatalogSections: workNow?.removedCatalogSections ?? [],
+        exportDocument: draftNow?.exportDocument ?? '',
+        budgetRecord: budgetNow,
+      },
+    };
+  };
+
+  if (uid) {
+    const initialVersion = getAttemptVersion(attemptId) ?? 1;
+    usePendingSyncStore
+      .getState()
+      .savePending(buildPendingRecord(initialVersion, '', 'syncing', false));
+  }
+
   return enqueueAttemptMutation(attemptId, async () => {
     const { workspace } = useWorkspaceStore.getState();
     const bundle = workspace.applications.find((item) => item.id === attemptId);
@@ -1083,25 +1255,28 @@ export async function syncConnectedAttemptWorkbench(
     const draftState = useDraftStore.getState().drafts[slotKey];
     const preflightRecords = useEligibilityPreflightStore.getState().records;
 
-    const current = await api.attempt(attemptId);
-    const version = getAttemptVersion(attemptId) ?? current.version;
+    let knownVersion = getAttemptVersion(attemptId) ?? 1;
+    try {
+      const current = await api.attempt(attemptId);
+      const version = getAttemptVersion(attemptId) ?? current.version;
+      knownVersion = version;
 
-    const mappedSections =
-      work && work.sections.length > 0
-        ? work.sections.map((section) => ({
-            id: section.id,
-            name: section.title,
-            text: section.text,
-            evidence: section.evidence,
-            description: section.description,
-            isCustom: section.isCustom,
-          }))
-        : current.sections;
+      const mappedSections =
+        work && work.sections.length > 0
+          ? work.sections.map((section) => ({
+              id: section.id,
+              name: section.title,
+              text: section.text,
+              evidence: section.evidence,
+              description: section.description,
+              isCustom: section.isCustom,
+            }))
+          : current.sections;
 
-    const outputs: OutputKind[] = work && work.outputs.length > 0 ? work.outputs : current.outputs;
+      const outputs: OutputKind[] =
+        work && work.outputs.length > 0 ? work.outputs : current.outputs;
 
-    const budgetLines =
-      budgetRecord && budgetRecord.items.length > 0
+      const budgetLines = budgetRecord
         ? budgetRecord.items
             .map((item) => {
               const qty = parsePositiveQuantity(item.quantity);
@@ -1116,56 +1291,150 @@ export async function syncConnectedAttemptWorkbench(
             .filter((item) => item.name.length > 0)
         : current.budget;
 
-    const matchingPreflight = bundle
-      ? Object.values(preflightRecords)
-          .filter((rec) => rec.projectId === bundle.projectId && rec.grantId === bundle.grantId)
-          .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]
-      : undefined;
+      const matchingPreflight = bundle
+        ? Object.values(preflightRecords)
+            .filter((rec) => rec.projectId === bundle.projectId && rec.grantId === bundle.grantId)
+            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]
+        : undefined;
 
-    const workbenchMeta = {
-      ...(current.workbenchMeta ?? {}),
-      ...(work?.pitchSlides ? { pitchSlides: work.pitchSlides } : {}),
-      ...(work?.requirementMappings ? { requirementMappings: work.requirementMappings } : {}),
-      ...(budgetRecord
-        ? {
-            budgetConfig: {
-              fundingCap: budgetRecord.fundingCap,
-              overheadPctCap: budgetRecord.overheadPctCap,
-              overheadAmount: budgetRecord.overheadAmount,
-              items: budgetRecord.items,
+      const workbenchMeta = {
+        ...(current.workbenchMeta ?? {}),
+        ...(work?.pitchSlides ? { pitchSlides: work.pitchSlides } : {}),
+        ...(work?.requirementMappings ? { requirementMappings: work.requirementMappings } : {}),
+        ...(budgetRecord
+          ? {
+              budgetConfig: {
+                fundingCap: budgetRecord.fundingCap,
+                overheadPctCap: budgetRecord.overheadPctCap,
+                overheadAmount: budgetRecord.overheadAmount,
+                items: budgetRecord.items,
+              },
+            }
+          : {}),
+        ...(matchingPreflight
+          ? { preflight: matchingPreflight as unknown as Record<string, unknown> }
+          : {}),
+        ...(progressRecord
+          ? {
+              activityLog: progressRecord.activityLog as unknown as Record<string, unknown>[],
+              exportedFormats: progressRecord.exportedFormats,
+            }
+          : {}),
+        auditedSignature: null,
+      };
+
+      const updated = await api.patch<Attempt>(`/attempts/${encodeURIComponent(attemptId)}`, {
+        version,
+        title: current.title,
+        sections: mappedSections,
+        budget: budgetLines,
+        outputs,
+        exportNarrative: draftState?.exportDocument ?? current.exportNarrative,
+        templateKind: work?.kind ?? current.templateKind,
+        templateApplied: work ? Boolean(work.templateApplied) : current.templateApplied,
+        removedCatalogSections: work?.removedCatalogSections ?? current.removedCatalogSections,
+        workbenchMeta,
+        commitSummary,
+      });
+      setAttemptVersion(updated.id, updated.version);
+      if (uid && attemptSyncSeq.get(attemptId) === seq) {
+        usePendingSyncStore.getState().clearPending(attemptId, uid);
+      }
+
+      const nextBundle = mapBackendAttemptToBundle(updated);
+      useWorkspaceStore.setState((prev) => ({
+        workspace: {
+          ...prev.workspace,
+          applications: prev.workspace.applications.map((item) =>
+            item.id === nextBundle.id ? nextBundle : item
+          ),
+        },
+      }));
+
+      if (commitSummary) {
+        const [revs, audits] = await Promise.all([
+          api
+            .get<Revision[]>(`/attempts/${encodeURIComponent(attemptId)}/revisions`)
+            .catch(() => null),
+          api.get<Audit[]>(`/attempts/${encodeURIComponent(attemptId)}/audits`).catch(() => null),
+        ]);
+        if (revs) {
+          queryClient.setQueryData(['connected', 'attempt-revisions', attemptId], revs);
+        }
+        if (audits) {
+          queryClient.setQueryData(['connected', 'attempt-audits', attemptId], audits);
+        }
+        if (revs && audits) {
+          const refreshedWorkbench = mapBackendAttemptToWorkbench(updated, revs, audits);
+          useWorkbenchStore.setState((prev) => ({
+            work: {
+              ...prev.work,
+              [slotKey]: refreshedWorkbench,
             },
-          }
-        : {}),
-      ...(matchingPreflight
-        ? { preflight: matchingPreflight as unknown as Record<string, unknown> }
-        : {}),
-      ...(progressRecord
-        ? {
-            activityLog: progressRecord.activityLog as unknown as Record<string, unknown>[],
-            exportedFormats: progressRecord.exportedFormats,
-          }
-        : {}),
-      ...(draftState?.auditedSignature || work?.auditedSignature
-        ? { auditedSignature: draftState?.auditedSignature ?? work?.auditedSignature ?? null }
-        : {}),
-    };
+          }));
+        }
+      }
 
-    const updated = await api.patch<Attempt>(`/attempts/${encodeURIComponent(attemptId)}`, {
-      version,
-      title: current.title,
-      sections: mappedSections,
-      budget: budgetLines,
-      outputs,
-      exportNarrative: draftState?.exportDocument ?? current.exportNarrative,
-      templateKind: work?.kind ?? current.templateKind,
-      templateApplied: work ? Boolean(work.templateApplied) : current.templateApplied,
-      removedCatalogSections: work?.removedCatalogSections ?? current.removedCatalogSections,
-      workbenchMeta,
-      commitSummary,
-    });
-    setAttemptVersion(updated.id, updated.version);
+      const grantKey = updated.grantId ?? STANDALONE_GRANT_ID;
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.dashboard }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.draft(grantKey, slotKey) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.audit(grantKey, slotKey) }),
+        queryClient.invalidateQueries({ queryKey: ['connected', 'attempt-revisions', attemptId] }),
+        queryClient.invalidateQueries({ queryKey: ['connected', 'attempt-audits', attemptId] }),
+        queryClient.invalidateQueries({ queryKey: ['connected', 'attempt-tasks', attemptId] }),
+      ]);
+      return updated;
+    } catch (error) {
+      const isConflict = error instanceof ApiError && error.status === 409;
+      const message = error instanceof Error ? error.message : 'Unable to save draft.';
+      if (uid && attemptSyncSeq.get(attemptId) === seq) {
+        usePendingSyncStore
+          .getState()
+          .savePending(
+            buildPendingRecord(
+              knownVersion,
+              message,
+              isConflict ? 'conflict' : 'unsaved',
+              isConflict
+            )
+          );
+      }
+      throw error;
+    }
+  });
+}
 
-    const nextBundle = mapBackendAttemptToBundle(updated);
+export async function retryPendingDraft(
+  api: ConnectedClient,
+  queryClient: QueryClient,
+  attemptId: string,
+  slotKey: string
+): Promise<Attempt> {
+  const pending = usePendingSyncStore.getState().entries[attemptId];
+  return syncConnectedAttemptWorkbench(
+    api,
+    queryClient,
+    attemptId,
+    slotKey,
+    pending?.commitSummary ?? 'Retry queued offline draft'
+  );
+}
+
+export async function discardPendingDraft(
+  api: ConnectedClient,
+  queryClient: QueryClient,
+  attemptId: string,
+  slotKey: string
+): Promise<Attempt> {
+  const uid = useWorkspaceStore.getState().userId || '';
+  const seq = (attemptSyncSeq.get(attemptId) ?? 0) + 1;
+  attemptSyncSeq.set(attemptId, seq);
+  return enqueueAttemptMutation(attemptId, async () => {
+    const serverAttempt = await api.attempt(attemptId);
+    setAttemptVersion(serverAttempt.id, serverAttempt.version);
+    const refreshedWorkbench = mapBackendAttemptToWorkbench(serverAttempt, [], []);
+    const nextBundle = mapBackendAttemptToBundle(serverAttempt);
     useWorkspaceStore.setState((prev) => ({
       workspace: {
         ...prev.workspace,
@@ -1174,28 +1443,56 @@ export async function syncConnectedAttemptWorkbench(
         ),
       },
     }));
-
-    if (commitSummary) {
-      const [revs, audits] = await Promise.all([
-        api.get<Revision[]>(`/attempts/${encodeURIComponent(attemptId)}/revisions`),
-        api.get<Audit[]>(`/attempts/${encodeURIComponent(attemptId)}/audits`),
-      ]);
-      const refreshedWorkbench = mapBackendAttemptToWorkbench(updated, revs, audits);
-      useWorkbenchStore.setState((prev) => ({
-        work: {
-          ...prev.work,
-          [slotKey]: refreshedWorkbench,
+    useWorkbenchStore.setState((prev) => ({
+      work: { ...prev.work, [slotKey]: refreshedWorkbench },
+    }));
+    if (serverAttempt.workbenchMeta?.budgetConfig) {
+      const cfg = serverAttempt.workbenchMeta.budgetConfig;
+      useBudgetStore.setState((prev) => ({
+        records: {
+          ...prev.records,
+          [slotKey]: {
+            slotKey,
+            fundingCap: cfg.fundingCap ?? '',
+            overheadPctCap: cfg.overheadPctCap ?? '',
+            overheadAmount: cfg.overheadAmount ?? '',
+            items: cfg.items ?? [],
+            updatedAt: serverAttempt.updatedAt,
+          },
+        },
+      }));
+    } else {
+      useBudgetStore.setState((prev) => ({
+        records: {
+          ...prev.records,
+          [slotKey]: buildDefaultBudgetRecord(slotKey),
         },
       }));
     }
-
-    const grantKey = updated.grantId ?? STANDALONE_GRANT_ID;
+    useDraftStore.setState((prev) => ({
+      drafts: {
+        ...prev.drafts,
+        [slotKey]: {
+          ...(prev.drafts[slotKey] ?? {
+            contentRevision: 0,
+            auditedSignature: null,
+            exportDocument: '',
+          }),
+          exportDocument: serverAttempt.exportNarrative ?? '',
+        },
+      },
+    }));
+    if (attemptSyncSeq.get(attemptId) === seq) {
+      usePendingSyncStore.getState().clearPending(attemptId, uid);
+    }
+    const grantKey = serverAttempt.grantId ?? STANDALONE_GRANT_ID;
     await Promise.all([
-      queryClient.invalidateQueries({ queryKey: queryKeys.dashboard }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.draft(grantKey) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.draft(grantKey, slotKey) }),
       queryClient.invalidateQueries({ queryKey: queryKeys.audit(grantKey, slotKey) }),
+      queryClient.invalidateQueries({ queryKey: ['connected', 'attempt-revisions', attemptId] }),
+      queryClient.invalidateQueries({ queryKey: ['connected', 'attempt-audits', attemptId] }),
     ]);
-    return updated;
+    return serverAttempt;
   });
 }
 
@@ -1219,6 +1516,8 @@ export async function restoreConnectedAttemptVersion(
       api.get<Revision[]>(`/attempts/${encodeURIComponent(attemptId)}/revisions`),
       api.get<Audit[]>(`/attempts/${encodeURIComponent(attemptId)}/audits`),
     ]);
+    queryClient.setQueryData(['connected', 'attempt-revisions', attemptId], revs);
+    queryClient.setQueryData(['connected', 'attempt-audits', attemptId], audits);
     const refreshedWorkbench = mapBackendAttemptToWorkbench(restored, revs, audits);
     const nextBundle = mapBackendAttemptToBundle(restored);
     useWorkspaceStore.setState((prev) => ({
@@ -1238,6 +1537,8 @@ export async function restoreConnectedAttemptVersion(
       queryClient.invalidateQueries({ queryKey: queryKeys.dashboard }),
       queryClient.invalidateQueries({ queryKey: queryKeys.draft(grantKey) }),
       queryClient.invalidateQueries({ queryKey: queryKeys.audit(grantKey, slotKey) }),
+      queryClient.invalidateQueries({ queryKey: ['connected', 'attempt-revisions', attemptId] }),
+      queryClient.invalidateQueries({ queryKey: ['connected', 'attempt-audits', attemptId] }),
     ]);
     return restored;
   });

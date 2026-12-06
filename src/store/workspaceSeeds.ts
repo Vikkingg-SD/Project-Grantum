@@ -1,4 +1,4 @@
-import { MOCK_AWARD_APPLICATION_ID } from '@/mock/seeds';
+import { MOCK_AWARD_APPLICATION_ID } from '@/config/constants';
 import type { VisitedGrantRecord } from '@/utils/dashboardStats';
 import type {
   AdminAuditEntry,

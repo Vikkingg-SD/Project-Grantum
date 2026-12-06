@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 
 from flask import Blueprint, abort, g
 from sqlalchemy import delete, func, select, tuple_
@@ -30,7 +31,6 @@ from .requests import (
     parse,
     project_access,
     require_version,
-    staff,
 )
 
 routes = Blueprint("attempts", __name__)
@@ -39,7 +39,7 @@ REVIEW = {"owner", "reviewer"}
 WORKING = {"drafting", "review"}
 LOCKED_STATUSES = {"submitted", "awarded", "declined"}
 WORKPLAN_TASKS = (
-    ("sections", "Complete required sections", "Drafting"),
+    ("sections", "Address required funder sections", "Drafting"),
     ("audit", "Run audit on current revision", "Audit"),
     ("budget", "Review itemized budget lines", "Budget"),
     ("export", "Verify export bundle readiness", "Export"),
@@ -64,10 +64,138 @@ STANDALONE_TEMPLATES = {
 }
 
 
-def _active_required_sections(attempt, grant):
-    if grant is None or attempt.template_applied or (attempt.removed_catalog_sections or []):
-        return [section["name"] for section in attempt.sections]
-    return grant.requirements
+def _funder_requirement_status(attempt, grant):
+    authored = {
+        section["name"].casefold() for section in attempt.sections if section["text"].strip()
+    }
+    if grant is None:
+        required = [section["name"] for section in attempt.sections]
+        missing = [name for name in required if name.casefold() not in authored]
+        return required, missing
+    meta = attempt.workbench_meta or {}
+    mappings = (
+        meta.get("requirementMappings") if isinstance(meta.get("requirementMappings"), list) else []
+    )
+    approved_mapped = {
+        str(entry.get("requirement") or "").strip().casefold()
+        for entry in mappings
+        if isinstance(entry, dict) and entry.get("reviewStatus") == "approved"
+    }
+    required = list(grant.requirements)
+    missing = [
+        name
+        for name in required
+        if name.casefold() not in authored and name.casefold() not in approved_mapped
+    ]
+    return required, missing
+
+
+def _parse_non_negative_amount(raw):
+    text = str(raw or "").strip().replace("$", "").replace(",", "").replace(" ", "")
+    if not text:
+        return None
+    try:
+        val = Decimal(text)
+    except InvalidOperation:
+        return None
+    if val < Decimal(0) or not val.is_finite():
+        return None
+    return val
+
+
+def _evaluate_budget_health(attempt):
+    meta = attempt.workbench_meta or {}
+    cfg = meta.get("budgetConfig") if isinstance(meta.get("budgetConfig"), dict) else {}
+    items = cfg.get("items") if isinstance(cfg.get("items"), list) else []
+    has_cfg = bool(
+        items
+        or str(cfg.get("fundingCap") or "").strip()
+        or str(cfg.get("overheadPctCap") or "").strip()
+        or str(cfg.get("overheadAmount") or "").strip()
+    )
+    has_legacy = bool(attempt.budget)
+    if not has_cfg and not has_legacy:
+        return {"hasBudget": False, "healthy": True, "issue": None}
+
+    direct_subtotal = Decimal(0)
+    if items:
+        for item in items:
+            desc = str(item.get("description") or "").strip()
+            qty_raw = str(item.get("quantity") or "").strip().replace(",", "").replace(" ", "")
+            rate = _parse_non_negative_amount(item.get("unitRate"))
+            try:
+                qty = Decimal(qty_raw) if qty_raw else None
+            except InvalidOperation:
+                qty = None
+            if not desc or qty is None or not qty.is_finite() or qty <= Decimal(0) or rate is None:
+                return {
+                    "hasBudget": True,
+                    "healthy": False,
+                    "issue": "Resolve incomplete or invalid budget line items.",
+                }
+            direct_subtotal += qty * rate
+    elif has_legacy:
+        for line in attempt.budget:
+            minor = line.get("amountMinor", 0)
+            if not isinstance(minor, int) or minor < 0:
+                return {
+                    "hasBudget": True,
+                    "healthy": False,
+                    "issue": "Invalid budget line amount.",
+                }
+            direct_subtotal += Decimal(minor) / Decimal(100)
+
+    cap_raw = str(cfg.get("fundingCap") or "").strip()
+    funding_cap = _parse_non_negative_amount(cap_raw) if cap_raw else None
+    if cap_raw and funding_cap is None:
+        return {
+            "hasBudget": bool(items or has_legacy),
+            "healthy": False,
+            "issue": "Funding cap must be a valid non-negative number.",
+        }
+
+    pct_raw = str(cfg.get("overheadPctCap") or "").strip()
+    overhead_pct_cap = _parse_non_negative_amount(pct_raw) if pct_raw else None
+    if pct_raw and overhead_pct_cap is None:
+        return {
+            "hasBudget": bool(items or has_legacy),
+            "healthy": False,
+            "issue": "Overhead cap (%) must be a valid non-negative number.",
+        }
+
+    oh_raw = str(cfg.get("overheadAmount") or "").strip()
+    overhead_amount = _parse_non_negative_amount(oh_raw) if oh_raw else Decimal(0)
+    if oh_raw and overhead_amount is None:
+        return {
+            "hasBudget": bool(items or has_legacy),
+            "healthy": False,
+            "issue": "Overhead amount must be a valid non-negative number.",
+        }
+
+    grand_total = direct_subtotal + (overhead_amount or Decimal(0))
+    if funding_cap is not None and grand_total > funding_cap:
+        return {
+            "hasBudget": bool(items or has_legacy),
+            "healthy": False,
+            "issue": "Budget total exceeds funding cap.",
+        }
+    if (
+        overhead_pct_cap is not None
+        and overhead_amount is not None
+        and (
+            (
+                direct_subtotal > Decimal(0)
+                and (overhead_amount / direct_subtotal) * Decimal(100) > overhead_pct_cap
+            )
+            or (direct_subtotal == Decimal(0) and overhead_amount > Decimal(0))
+        )
+    ):
+        return {
+            "hasBudget": bool(items or has_legacy),
+            "healthy": False,
+            "issue": "Indirect overhead exceeds allowed percentage cap.",
+        }
+    return {"hasBudget": bool(items or has_legacy), "healthy": True, "issue": None}
 
 
 def draft_snapshot(attempt):
@@ -89,11 +217,14 @@ def draft_snapshot(attempt):
 
 
 def attempt_view(attempt, grant, role):
-    completed = {
-        section["name"].casefold() for section in attempt.sections if section["text"].strip()
-    }
-    required = _active_required_sections(attempt, grant)
-    done = sum(name.casefold() in completed for name in required)
+    required, missing = _funder_requirement_status(attempt, grant)
+    done = len(required) - len(missing)
+    outline_total = len(attempt.sections)
+    outline_done = sum(1 for section in attempt.sections if section["text"].strip())
+    budget_health = _evaluate_budget_health(attempt)
+    current_audit = g.db.scalar(
+        select(Audit).where(Audit.attempt_id == attempt.id, Audit.version == attempt.version)
+    )
     return {
         "id": attempt.id,
         "projectId": attempt.project_id,
@@ -102,7 +233,16 @@ def attempt_view(attempt, grant, role):
         "role": role,
         "version": attempt.version,
         "requirements": required,
+        "funderRequirements": list(grant.requirements) if grant else [],
+        "missingFunderRequirements": missing,
         "completionPct": round(100 * done / len(required)) if required else 0,
+        "workingOutlineCompletionPct": (
+            round(100 * outline_done / outline_total) if outline_total else 0
+        ),
+        "budgetHealthy": bool(budget_health["healthy"]),
+        "budgetIssue": budget_health["issue"],
+        "auditScore": current_audit.score if current_audit else None,
+        "auditPassed": bool(current_audit and current_audit.score >= 85),
         "updatedAt": attempt.updated_at.isoformat(),
         **draft_snapshot(attempt),
     }
@@ -235,17 +375,27 @@ def save_attempt(attempt_id):
         if payload.removedCatalogSections is not None
         else (attempt.removed_catalog_sections or [])
     )
-    if grant is not None and not next_template_applied and payload.removedCatalogSections is None:
-        names = {entry.name.casefold() for entry in payload.sections}
-        if any(name.casefold() not in names for name in grant.requirements):
-            abort(422, "Keep the required opportunity sections in this attempt.")
+    if grant is not None and not next_template_applied:
+        removed_set = {name.casefold() for name in next_removed}
+        active_required = [
+            name for name in grant.requirements if name.casefold() not in removed_set
+        ]
+        if active_required:
+            names = {entry.name.casefold() for entry in payload.sections}
+            if any(name.casefold() not in names for name in active_required):
+                abort(422, "Keep the required opportunity sections in this attempt.")
     if payload.profileVersion is not None and not g.db.get(
         ProjectRevision, (attempt.project_id, payload.profileVersion)
     ):
         abort(422, "Select an existing project profile revision.")
     next_meta = dict(attempt.workbench_meta or {})
     if payload.workbenchMeta is not None:
-        next_meta.update(payload.workbenchMeta.model_dump(exclude_none=True))
+        updates = payload.workbenchMeta.model_dump(exclude_unset=True)
+        for key, value in updates.items():
+            if value is None:
+                next_meta.pop(key, None)
+            else:
+                next_meta[key] = value
     changes = {
         "title": payload.title,
         "sections": [item.model_dump(exclude_none=True) for item in payload.sections],
@@ -356,11 +506,7 @@ def run_audit(attempt_id):
     if entry:
         return audit_view(entry, attempt.version)
     grant = g.db.get(Opportunity, attempt.grant_id) if attempt.grant_id else None
-    required = _active_required_sections(attempt, grant)
-    authored = {
-        section["name"].casefold() for section in attempt.sections if section["text"].strip()
-    }
-    missing = [name for name in required if name.casefold() not in authored]
+    required, missing = _funder_requirement_status(attempt, grant)
     score = 0 if not required else round(100 * (len(required) - len(missing)) / len(required))
     entry = Audit(attempt_id=attempt.id, version=attempt.version, score=score, missing=missing)
     g.db.add(entry)
@@ -369,27 +515,23 @@ def run_audit(attempt_id):
 
 
 def task_auto_completion(attempt, grant):
-    completed = {
-        section["name"].casefold() for section in attempt.sections if section["text"].strip()
-    }
-    required = _active_required_sections(attempt, grant)
-    sections_pct = (
-        round(100 * sum(n.casefold() in completed for n in required) / len(required))
-        if required
-        else 0
-    )
+    required, missing = _funder_requirement_status(attempt, grant)
+    sections_pct = round(100 * (len(required) - len(missing)) / len(required)) if required else 0
     audit = g.db.scalar(
         select(Audit).where(Audit.attempt_id == attempt.id, Audit.version == attempt.version)
     )
     audit_pct = 100 if audit and audit.score >= 85 else (audit.score if audit else 0)
-    budget_meta = (attempt.workbench_meta or {}).get("budgetConfig") or {}
-    has_budget = bool(attempt.budget) or bool(budget_meta.get("items"))
+    budget_health = _evaluate_budget_health(attempt)
+    if not budget_health["hasBudget"]:
+        budget_pct = 0 if budget_health["healthy"] else 50
+    else:
+        budget_pct = 100 if budget_health["healthy"] else 50
     return {
         "sections": sections_pct,
         "audit": audit_pct,
-        "budget": 100 if has_budget else 0,
+        "budget": budget_pct,
         "export": 100 if audit and audit.score >= 85 else 0,
-        "submission": 100 if attempt.status in LOCKED_STATUSES else 0,
+        "submission": 100 if attempt.status in ({"ready"} | LOCKED_STATUSES) else 0,
     }
 
 
@@ -475,8 +617,10 @@ def update_task(attempt_id, task_key):
 
 @routes.post("/attempts/<attempt_id>/status")
 def update_status(attempt_id):
+    actor = account()
     payload = parse(WorkTransition)
-    actor = staff() if payload.status in {"awarded", "declined"} else account()
+    if payload.status in {"awarded", "declined"} and not actor.staff:
+        abort(403, "This action requires a staff account.")
     attempt, role = attempt_access(attempt_id, actor, lock=True)
     require_version(attempt, payload.version)
     grant = g.db.get(Opportunity, attempt.grant_id) if attempt.grant_id else None
@@ -495,8 +639,17 @@ def update_status(attempt_id):
         abort(409, "This application cannot move to that status.")
     if role not in permitted:
         abort(403, "Your project role cannot change this status.")
-    if new == "ready" and attempt_view(attempt, grant, role)["completionPct"] != 100:
-        abort(422, "Write all required sections before marking this attempt ready.")
+    if new == "ready":
+        if attempt_view(attempt, grant, role)["completionPct"] != 100:
+            abort(422, "Write all required sections before marking this attempt ready.")
+        current_audit = g.db.scalar(
+            select(Audit).where(Audit.attempt_id == attempt.id, Audit.version == attempt.version)
+        )
+        if not current_audit or current_audit.score < 85:
+            abort(422, "Run an audit on the current revision (score 85%+) before marking ready.")
+        budget_health = _evaluate_budget_health(attempt)
+        if not budget_health["healthy"]:
+            abort(422, budget_health["issue"] or "Resolve budget issues before marking ready.")
     if new in {"submitted", "awarded", "declined"}:
         if not payload.reference:
             abort(422, "Record the official funder reference for this update.")
@@ -541,37 +694,51 @@ def dashboard():
     )
     draft_count = g.db.scalar(
         select(func.count(Attempt.id))
+        .join(Project, Project.id == Attempt.project_id)
         .join(Membership, Membership.project_id == Attempt.project_id)
-        .where(Membership.account_id == actor.id)
+        .where(Membership.account_id == actor.id, Project.archived.is_(False))
     )
     audit_count = g.db.scalar(
         select(func.count(func.distinct(Attempt.id)))
+        .join(Project, Project.id == Attempt.project_id)
         .join(Membership, Membership.project_id == Attempt.project_id)
         .join(
             Audit,
             (Audit.attempt_id == Attempt.id) & (Audit.version == Attempt.version),
         )
-        .where(Membership.account_id == actor.id, Audit.score >= 85)
+        .where(Membership.account_id == actor.id, Project.archived.is_(False), Audit.score >= 85)
     )
     ready_count = g.db.scalar(
         select(func.count(Attempt.id))
+        .join(Project, Project.id == Attempt.project_id)
         .join(Membership, Membership.project_id == Attempt.project_id)
         .where(
             Membership.account_id == actor.id,
+            Project.archived.is_(False),
             Attempt.status.in_(("ready", "submitted", "awarded", "declined")),
         )
     )
     awarded_count = g.db.scalar(
         select(func.count(Attempt.id))
+        .join(Project, Project.id == Attempt.project_id)
         .join(Membership, Membership.project_id == Attempt.project_id)
-        .where(Membership.account_id == actor.id, Attempt.status == "awarded")
+        .where(
+            Membership.account_id == actor.id,
+            Project.archived.is_(False),
+            Attempt.status == "awarded",
+        )
     )
 
     active_row = g.db.execute(
         select(Attempt, Opportunity, Membership.role)
         .outerjoin(Opportunity, Opportunity.id == Attempt.grant_id)
+        .join(Project, Project.id == Attempt.project_id)
         .join(Membership, Membership.project_id == Attempt.project_id)
-        .where(Membership.account_id == actor.id, Attempt.status.in_(WORKING))
+        .where(
+            Membership.account_id == actor.id,
+            Project.archived.is_(False),
+            Attempt.status.in_(WORKING),
+        )
         .order_by(Attempt.updated_at.desc(), Attempt.id)
         .limit(1)
     ).one_or_none()
@@ -582,17 +749,38 @@ def dashboard():
         .join(Membership, Membership.project_id == Project.id)
         .where(Membership.account_id == actor.id, Project.archived.is_(False))
     ).all()
-    profile_completion_pct = max(
-        (
-            25
-            * sum(
-                bool(val.strip())
-                for val in (proj.name, proj.description, proj.region, proj.legal_entity)
-            )
-            for proj in active_projects
-        ),
-        default=0,
-    )
+
+    def _project_pct(proj):
+        dossier = proj.dossier or {}
+        if any(
+            bool(str(dossier.get(k, "")).strip())
+            for k in ("mission", "problem", "solution", "beneficiaries", "budget", "teamLead")
+        ):
+            eff_region = str(dossier.get("region") or proj.region or "").strip()
+            eff_entity = str(dossier.get("entityType") or proj.legal_entity or "").strip()
+            checks = [
+                bool(proj.name.strip()),
+                bool(eff_region),
+                bool(eff_entity),
+                *(
+                    bool(str(dossier.get(k, "")).strip())
+                    for k in (
+                        "mission",
+                        "problem",
+                        "solution",
+                        "beneficiaries",
+                        "budget",
+                        "teamLead",
+                    )
+                ),
+            ]
+            return round(100 * sum(checks) / len(checks))
+        return 25 * sum(
+            bool(val.strip())
+            for val in (proj.name, proj.description, proj.region, proj.legal_entity)
+        )
+
+    profile_completion_pct = max((_project_pct(proj) for proj in active_projects), default=0)
 
     return {
         "greetingName": actor.display_name,

@@ -102,6 +102,7 @@ export interface GrantSearchParams {
   participation?: string[];
   teamSize?: string[];
   savedOnly?: boolean;
+  projectId?: string;
 }
 
 export interface AuthMe {

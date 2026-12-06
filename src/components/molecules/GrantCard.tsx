@@ -95,7 +95,7 @@ export const GrantCard = memo(function GrantCard({
           <AppText variant="caption" color="muted">
             {GRANT_CARD_COPY.funding}
           </AppText>
-          <AppText variant="metric-sm" color="verified">
+          <AppText variant="metric-sm" color="verified" align="center">
             {grant.amount}
           </AppText>
         </View>
@@ -103,7 +103,7 @@ export const GrantCard = memo(function GrantCard({
           <AppText variant="caption" color="muted">
             {GRANT_CARD_COPY.deadline}
           </AppText>
-          <AppText variant="metric-sm" color={deadlineMetricColor(grant.deadline)}>
+          <AppText variant="metric-sm" color={deadlineMetricColor(grant.deadline)} align="center">
             {grant.deadline}
           </AppText>
         </View>

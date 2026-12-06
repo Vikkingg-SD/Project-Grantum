@@ -60,6 +60,13 @@ export function WorkspaceAccountMenu({
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const theme = useTheme();
+  const initials = name
+    .trim()
+    .split(/\s+/)
+    .map((part) => part[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
   const navigate = (path: AccountDestination) => {
     setOpen(false);
     onNavigate(path);
@@ -68,7 +75,7 @@ export function WorkspaceAccountMenu({
     <>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="Account menu"
+        accessibilityLabel={initials ? `${initials} · Account menu` : 'Account menu'}
         accessibilityState={{ expanded: open }}
         onPress={() => setOpen(true)}
         style={({ pressed }) => [
@@ -76,15 +83,7 @@ export function WorkspaceAccountMenu({
           { backgroundColor: theme.surface, borderColor: theme.border, opacity: pressed ? 0.7 : 1 },
         ]}
       >
-        <AppText variant="label">
-          {name
-            .trim()
-            .split(/\s+/)
-            .map((part) => part[0])
-            .join('')
-            .slice(0, 2)
-            .toUpperCase()}
-        </AppText>
+        <AppText variant="label">{initials}</AppText>
       </Pressable>
       <Modal
         visible={open}

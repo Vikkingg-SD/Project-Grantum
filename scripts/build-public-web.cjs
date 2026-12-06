@@ -52,10 +52,41 @@ function prepareOutput(root) {
   return output;
 }
 
+const MOCK_CATALOG_MARKERS = [
+  'Climate Resilience Infrastructure',
+  'Northstar Foundation',
+  'Civic Futures Fund',
+];
+
+function assertNoMockMarkersInBundle(outputDir) {
+  const expoJsDir = path.join(outputDir, '_expo', 'static', 'js');
+  if (!fs.existsSync(expoJsDir)) return;
+  const stack = [expoJsDir];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const fullPath = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(fullPath);
+      } else if (entry.isFile() && entry.name.endsWith('.js')) {
+        const text = fs.readFileSync(fullPath, 'utf8');
+        for (const marker of MOCK_CATALOG_MARKERS) {
+          if (text.includes(marker)) {
+            throw new Error(
+              `Connected web bundle contains excluded mock marker "${marker}" in ${path.basename(fullPath)}.`
+            );
+          }
+        }
+      }
+    }
+  }
+}
+
 function main() {
   exportConnectedWeb('dist');
+  assertNoMockMarkersInBundle(path.join(process.cwd(), 'dist'));
   process.stdout.write(`Connected web release prepared: ${prepareOutput(process.cwd())}\n`);
 }
 
-module.exports = { prepareOutput };
+module.exports = { prepareOutput, assertNoMockMarkersInBundle, MOCK_CATALOG_MARKERS };
 if (require.main === module) main();

@@ -12,6 +12,19 @@ from pydantic import (
 
 from .link_verifier import normalize_and_validate_public_url
 
+
+def _validate_optional_web_url(value: str) -> str:
+    trimmed = value.strip()
+    if not trimmed:
+        return ""
+    lowered = trimmed.lower()
+    if not lowered.startswith(("https://", "http://")):
+        raise ValueError("Enter a valid http:// or https:// URL.")
+    if any(ord(ch) < 32 or ch.isspace() for ch in trimmed):
+        raise ValueError("URL cannot contain control characters or spaces.")
+    return trimmed
+
+
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 BountyTitle = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 Line = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
@@ -145,7 +158,7 @@ class AttemptPayload(Payload):
 
 
 class BudgetLine(Payload):
-    name: Title
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
     amountMinor: int = Field(ge=0, le=100_000_000_000)
     currency: Literal["USD", "EUR", "KZT", "GBP"]
 
@@ -179,6 +192,11 @@ class RequirementMappingPayload(Payload):
     owner: str = Field(default="", max_length=120)
     reviewStatus: Literal["drafting", "in-review", "approved"] = "drafting"
 
+    @field_validator("sourceUrl", "evidenceUrl")
+    @classmethod
+    def check_urls(cls, value: str) -> str:
+        return _validate_optional_web_url(value)
+
 
 class WorkbenchMeta(Payload):
     pitchSlides: list[PitchSlidePayload] | None = Field(default=None, max_length=24)
@@ -193,12 +211,19 @@ class WorkbenchMeta(Payload):
     submittedDestination: str | None = Field(default=None, max_length=2048)
     awardMeta: dict[str, object] | None = None
 
+    @field_validator("submittedDestination")
+    @classmethod
+    def check_submitted_destination(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _validate_optional_web_url(value)
+
 
 class DraftUpdate(Payload):
     version: Version
     title: Title
     sections: list[Section] = Field(min_length=1, max_length=30)
-    budget: list[BudgetLine] = Field(default_factory=list, max_length=35)
+    budget: list[BudgetLine] = Field(default_factory=list, max_length=50)
     outputs: list[OutputKind] = Field(
         default_factory=lambda: ["application"], min_length=1, max_length=3
     )
@@ -239,6 +264,24 @@ class WorkTransition(Payload):
 
 class OpportunityPayload(Payload):
     id: Identifier
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=180)]
+    funder: Title
+    deadline: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=48)]
+    amount: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    region: Title
+    category: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    stage: str = Field(default="", max_length=48)
+    participation: str = Field(default="", max_length=48)
+    teamSize: str = Field(default="", max_length=32)
+    summary: str = Field(min_length=1, max_length=8000)
+    requirements: list[Title] = Field(min_length=1, max_length=30)
+    eligibilityCriteria: list[
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+    ] = Field(default_factory=list, max_length=30)
+
+
+class OpportunityUpdatePayload(Payload):
+    id: Identifier | None = None
     title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=180)]
     funder: Title
     deadline: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=48)]

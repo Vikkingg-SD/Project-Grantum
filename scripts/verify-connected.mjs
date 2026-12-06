@@ -142,7 +142,7 @@ function inspect(page) {
 }
 
 function button(page, name) {
-  return page.getByRole('button', { name, exact: true }).last();
+  return page.getByRole('button', { name, exact: !(name instanceof RegExp) }).last();
 }
 
 function tab(page, name) {
@@ -251,7 +251,7 @@ async function signIn(page, value, url = site) {
   await page.getByLabel('Password', { exact: true }).fill(value.password);
   await button(page, 'Sign in with email').click();
   const profileBtn = button(page, 'Save profile');
-  const accountMenu = page.getByRole('button', { name: 'Account menu', exact: true }).first();
+  const accountMenu = page.getByRole('button', { name: /Account menu$/ }).first();
   const unavailable = page.getByText(/Application unavailable|unavailable/i).first();
   await expect(profileBtn.or(accountMenu).or(unavailable).first()).toBeVisible({ timeout: 45000 });
   if (await profileBtn.isVisible().catch(() => false)) {
@@ -534,7 +534,7 @@ try {
   );
 
   // 4. Discovery: search, save star, Saved filter, View details + Compare project (1440 & 320), Bounty Hunt
-  await button(page, 'Resume last grant view').click();
+  await button(page, /Resume last grant view$/).click();
   await expect(tab(page, 'Discovery')).toBeVisible({ timeout: 20000 });
   await dismissSupportModalIfOpen(page);
   await tab(page, 'Discovery').click();
@@ -728,6 +728,19 @@ try {
   await expect(page.getByText('Checklist check passed', { exact: true }).first()).toBeVisible({
     timeout: 20000,
   });
+  await expect(button(page, 'Finish application (mark ready)')).toBeDisabled({ timeout: 10000 });
+  await page.getByLabel('Indirect / overhead amount (USD)', { exact: true }).fill('10000');
+  await button(page, 'Save budget caps').click();
+  await expect(
+    page.getByText('Budget caps and overhead settings updated.', { exact: true })
+  ).toBeVisible({
+    timeout: 15000,
+  });
+  await button(page, 'Run audit').click();
+  await expect(page.getByText('Checklist check passed', { exact: true }).first()).toBeVisible({
+    timeout: 20000,
+  });
+  await expect(button(page, 'Finish application (mark ready)')).toBeEnabled({ timeout: 15000 });
   await button(page, 'Finish application (mark ready)').click();
   await expect(page.getByText(/Application marked READY/i).first()).toBeVisible({ timeout: 15000 });
   await capture(page, 'connected-audit-1440-light.png');
@@ -776,7 +789,7 @@ try {
   );
 
   // 9. Personal Settings save + reload + Replay onboarding tour (?replay=1&returnTo=/settings)
-  await button(page, 'Account menu').click();
+  await button(page, /Account menu$/).click();
   await button(page, 'Personal settings').click();
   await expect(page.getByRole('heading', { name: 'Personal settings' })).toBeVisible({
     timeout: 20000,
@@ -870,7 +883,7 @@ try {
   await mobile.close();
 
   // 12. Sign out clears stores & returning sign-in loads server state cleanly
-  await button(page, 'Account menu').click();
+  await button(page, /Account menu$/).click();
   await button(page, 'Sign out').click();
   await expect(button(page, 'Get started')).toBeVisible({ timeout: 20000 });
   await signIn(page, { email, password });

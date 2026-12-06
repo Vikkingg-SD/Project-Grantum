@@ -25,7 +25,7 @@ function emptyAttemptDraft(draft: ProposalDraft): ProposalDraft {
 
 export function useProposalDraft(grantId: string, slotKey?: string) {
   return useQuery<ProposalDraft>({
-    queryKey: queryKeys.draft(grantId),
+    queryKey: queryKeys.draft(grantId, slotKey),
     queryFn: async () => {
       const ds = getDataSource();
       return ds.getProposalDraft(grantId);

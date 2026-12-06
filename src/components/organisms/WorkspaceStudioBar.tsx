@@ -71,7 +71,7 @@ export function WorkspaceStudioBar({ mode = 'full' }: WorkspaceStudioBarProps) {
   const selectActiveApplication = useWorkspaceStore((state) => state.selectActiveApplication);
   const ensureWorkSlot = useWorkspaceStore((state) => state.ensureWorkSlot);
   const createWorkAttempt = useWorkspaceStore((state) => state.createWorkAttempt);
-  const grantsQuery = useGrants();
+  const grantsQuery = useGrants(undefined, switcherOpen);
 
   const activeProjects = useMemo(
     () => workspace.projects.filter((project) => !project.archivedAt),

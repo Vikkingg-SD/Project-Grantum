@@ -62,7 +62,6 @@ export function StatusBadge({ label, variant = 'neutral', style, testID }: Statu
     >
       <AppText
         variant="caption"
-        accessibilityLabel={label}
         style={{ color: colors.text, textAlign: 'center', fontVariant: ['tabular-nums'] }}
       >
         {label}

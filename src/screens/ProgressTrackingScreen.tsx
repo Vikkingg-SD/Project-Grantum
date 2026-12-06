@@ -1,17 +1,23 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { View, StyleSheet } from 'react-native';
+import { useQueryClient } from '@tanstack/react-query';
 import { useConnectedSession } from '@/connected/ConnectedSessionProvider';
-import { updateConnectedWorkplanTask } from '@/connected/workspaceSync';
+import { useAttemptAudits, useAttemptTasks } from '@/connected/useConnectedHistory';
+import {
+  transitionConnectedAttemptStatus,
+  updateConnectedWorkplanTask,
+} from '@/connected/workspaceSync';
 import { ScreenContainer } from '@/components/templates/ScreenContainer';
 import { EmptyStateLayout } from '@/components/templates/EmptyStateLayout';
 import { AppText } from '@/components/atoms/AppText';
 import { AppButton } from '@/components/atoms/AppButton';
+import { AppInput } from '@/components/atoms/AppInput';
+import { MOCK_AWARD_APPLICATION_ID } from '@/config/constants';
 import { ENV } from '@/config/env';
 import { RADIUS, SPACING } from '@/config/theme';
 import { useTheme } from '@/hooks/useTheme';
 import { useLayoutMetrics } from '@/hooks/useLayoutMetrics';
 import { useActiveGrantId } from '@/hooks/useActiveGrantId';
-import { MOCK_AWARD_APPLICATION_ID } from '@/mock/seeds';
 import { useWorkAttempt } from '@/hooks/useWorkAttempt';
 import { useAppNavigation } from '@/hooks/useAppNavigation';
 import { useApplicationAuditState } from '@/hooks/useApplicationAuditState';
@@ -58,13 +64,16 @@ function mapWorkplanTaskKey(
 
 function ProgressTrackingSession({ grantId, slotKey }: { grantId: string; slotKey: string }) {
   const theme = useTheme();
-  const { isApiMode, api } = useConnectedSession();
+  const queryClient = useQueryClient();
+  const { isApiMode, api, session } = useConnectedSession();
   const { mobile } = useLayoutMetrics();
   const navigation = useAppNavigation();
   const [tab, setTab] = useState<'Notifications' | 'Details' | 'Recommendations'>('Details');
   const [nowMs] = useState(() => Date.now());
   const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [receiptRef, setReceiptRef] = useState('');
+  const [recordingHandoff, setRecordingHandoff] = useState(false);
 
   const workspace = useWorkspaceStore((state) => state.workspace);
   const { projectId: activeProjectId, application: activeApp } = useWorkAttempt(grantId);
@@ -80,12 +89,16 @@ function ProgressTrackingSession({ grantId, slotKey }: { grantId: string; slotKe
     activeApp && (activeApp.status === 'submitted' || activeApp.submittedSnapshot !== null)
   );
 
+  const auditsQuery = useAttemptAudits(activeApp?.id, slotKey);
+  const tasksQuery = useAttemptTasks(activeApp?.id, slotKey);
   const detail = useGrantDetail(grantId);
   const draft = useProposalDraft(grantId, slotKey);
   const scan = useAuditStatus(grantId, false, slotKey);
   const canLoadAward =
-    ENV.DATA_SOURCE !== 'mock' || (isSubmittedSlot && activeApp?.id === MOCK_AWARD_APPLICATION_ID);
-  const awardQuery = useAward(canLoadAward ? grantId : '');
+    ENV.DATA_SOURCE === 'mock'
+      ? Boolean(isSubmittedSlot && activeApp?.id === MOCK_AWARD_APPLICATION_ID)
+      : Boolean(isSubmittedSlot && activeApp?.id);
+  const awardQuery = useAward(canLoadAward ? grantId : '', slotKey);
 
   const local = useDraftStore((state) => state.drafts[slotKey] ?? EMPTY_DRAFT);
   const work = useWorkbenchStore((state) => state.work[slotKey] ?? EMPTY_WORKBENCH);
@@ -371,6 +384,150 @@ function ProgressTrackingSession({ grantId, slotKey }: { grantId: string; slotKe
           />
         </View>
 
+        {isApiMode && activeApp ? (
+          <View
+            testID="official-submission-panel"
+            style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}
+          >
+            <View style={styles.rowBetween}>
+              <AppText variant="h3">Official funder receipt &amp; decision record</AppText>
+              <StatusBadge
+                label={
+                  activeApp.backendStatus
+                    ? `State: ${activeApp.backendStatus.toUpperCase()}`
+                    : `State: ${activeApp.status.toUpperCase()}`
+                }
+                variant={
+                  isSubmittedSlot ? 'verified' : activeApp.status === 'ready' ? 'brand' : 'pending'
+                }
+              />
+            </View>
+            <AppText variant="caption" color="muted">
+              Internal readiness (&ldquo;Ready&rdquo;) stays local until an external submission
+              receipt or staff funder decision is officially recorded here.
+            </AppText>
+            {activeApp.submittedSnapshot?.receiptReference ? (
+              <AppText variant="body">
+                Submission receipt: {activeApp.submittedSnapshot.receiptReference} (recorded{' '}
+                {formatEventDate(activeApp.submittedSnapshot.submittedAt)})
+              </AppText>
+            ) : null}
+            {activeApp.decisionReference ? (
+              <AppText variant="body">
+                Decision reference: {activeApp.decisionReference} ({activeApp.backendStatus})
+              </AppText>
+            ) : null}
+            {activeApp.status === 'ready' && effectiveRole === 'owner' ? (
+              <View style={styles.content}>
+                <AppInput
+                  label="Official submission receipt"
+                  placeholder="Enter portal confirmation ID (e.g. PORTAL-2026-881)"
+                  value={receiptRef}
+                  onChangeText={setReceiptRef}
+                  maxLength={500}
+                />
+                <AppButton
+                  label="Record funder submission"
+                  variant="primary"
+                  isLoading={recordingHandoff}
+                  disabled={!receiptRef.trim() || recordingHandoff}
+                  onPress={() => {
+                    if (!api || !receiptRef.trim()) return;
+                    setRecordingHandoff(true);
+                    setErrorMsg('');
+                    setNotice('');
+                    void transitionConnectedAttemptStatus(
+                      api,
+                      queryClient,
+                      activeApp.id,
+                      'submitted',
+                      receiptRef.trim()
+                    )
+                      .then(() => {
+                        setReceiptRef('');
+                        setNotice('Official funder submission receipt recorded.');
+                      })
+                      .catch((e: unknown) =>
+                        setErrorMsg(
+                          e instanceof Error ? e.message : 'Unable to record submission receipt.'
+                        )
+                      )
+                      .finally(() => setRecordingHandoff(false));
+                  }}
+                />
+              </View>
+            ) : activeApp.backendStatus === 'submitted' &&
+              session?.staff &&
+              (effectiveRole === 'owner' || effectiveRole === 'reviewer') ? (
+              <View style={styles.content}>
+                <AppInput
+                  label="Official funder decision reference"
+                  placeholder="Enter award or decline reference"
+                  value={receiptRef}
+                  onChangeText={setReceiptRef}
+                  maxLength={500}
+                />
+                <View style={styles.actionsRow}>
+                  <AppButton
+                    label="Record awarded decision"
+                    variant="primary"
+                    isLoading={recordingHandoff}
+                    disabled={!receiptRef.trim() || recordingHandoff}
+                    onPress={() => {
+                      if (!api || !receiptRef.trim()) return;
+                      setRecordingHandoff(true);
+                      setErrorMsg('');
+                      setNotice('');
+                      void transitionConnectedAttemptStatus(
+                        api,
+                        queryClient,
+                        activeApp.id,
+                        'awarded',
+                        receiptRef.trim()
+                      )
+                        .then(() => {
+                          setReceiptRef('');
+                          setNotice('Recorded official funder decision: AWARDED.');
+                        })
+                        .catch((e: unknown) =>
+                          setErrorMsg(e instanceof Error ? e.message : 'Unable to record decision.')
+                        )
+                        .finally(() => setRecordingHandoff(false));
+                    }}
+                  />
+                  <AppButton
+                    label="Record declined decision"
+                    variant="outline"
+                    isLoading={recordingHandoff}
+                    disabled={!receiptRef.trim() || recordingHandoff}
+                    onPress={() => {
+                      if (!api || !receiptRef.trim()) return;
+                      setRecordingHandoff(true);
+                      setErrorMsg('');
+                      setNotice('');
+                      void transitionConnectedAttemptStatus(
+                        api,
+                        queryClient,
+                        activeApp.id,
+                        'declined',
+                        receiptRef.trim()
+                      )
+                        .then(() => {
+                          setReceiptRef('');
+                          setNotice('Recorded official funder decision: DECLINED.');
+                        })
+                        .catch((e: unknown) =>
+                          setErrorMsg(e instanceof Error ? e.message : 'Unable to record decision.')
+                        )
+                        .finally(() => setRecordingHandoff(false));
+                    }}
+                  />
+                </View>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+
         <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
           <AppText variant="h2" align="center">
             {detail.data.title}
@@ -440,6 +597,22 @@ function ProgressTrackingSession({ grantId, slotKey }: { grantId: string; slotKe
             </AppText>
           ) : null}
 
+          {tasksQuery.isError || auditsQuery.isError ? (
+            <View style={styles.actionsRow}>
+              <AppText variant="caption" color="failureText" accessibilityRole="alert">
+                Workplan history could not be refreshed from the server.
+              </AppText>
+              <AppButton
+                size="sm"
+                variant="outline"
+                label="Retry workplan"
+                onPress={() => {
+                  if (tasksQuery.isError) void tasksQuery.refetch();
+                  if (auditsQuery.isError) void auditsQuery.refetch();
+                }}
+              />
+            </View>
+          ) : null}
           {!derived.showWorkplan || workplanItems.length === 0 ? (
             <InfoCard>
               <AppText color="muted" align="center">

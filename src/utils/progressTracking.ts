@@ -116,10 +116,10 @@ export function formatDeadlineCountdown(rawDeadline: string, nowMs: number): str
   const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed);
   if (iso) {
     const [year, month, day] = iso.slice(1).map(Number);
-    const targetUtc = Date.UTC(year, month - 1, day);
+    const targetLocal = Date.UTC(year, month - 1, day);
     const today = new Date(nowMs);
-    const todayUtc = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
-    const diffDays = Math.round((targetUtc - todayUtc) / 86400000);
+    const todayLocal = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
+    const diffDays = Math.round((targetLocal - todayLocal) / 86400000);
     if (diffDays < 0) return 'Deadline passed';
     if (diffDays === 0) return 'Due today';
     return `${diffDays} ${diffDays === 1 ? 'day' : 'days'} left`;
@@ -159,7 +159,7 @@ export function deriveApplicationProgress(input: {
       : 'Accepted';
     const submissionStatusLabel =
       reportCountdown === 'Accepted'
-        ? 'Accepted | Status - Accepted'
+        ? 'Schedule pending | Status - Accepted'
         : `${reportCountdown} | Status - Accepted`;
 
     return {

@@ -56,6 +56,8 @@ export function useTriggerAuditScan(grantId: string, slotKey?: string) {
     onSuccess: (scan, input) => {
       queryClient.setQueryData(queryKeys.audit(grantId, slotKey), scan);
       void queryClient.invalidateQueries({ queryKey: queryKeys.draft(grantId) });
+      void queryClient.invalidateQueries({ queryKey: ['connected', 'attempt-audits'] });
+      void queryClient.invalidateQueries({ queryKey: ['connected', 'attempt-revisions'] });
       if (slotKey && input && scan.status !== 'running') {
         const missing =
           ENV.DATA_SOURCE === 'mock'

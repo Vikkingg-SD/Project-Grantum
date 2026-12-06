@@ -8,7 +8,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, View, type ViewStyle } from 'react-native';
 import { useQueryClient } from '@tanstack/react-query';
 import { useConnectedSession } from '@/connected/ConnectedSessionProvider';
-import { syncConnectedAttemptWorkbench } from '@/connected/workspaceSync';
+import { usePendingSyncStore } from '@/connected/pendingDrafts';
+import {
+  discardPendingDraft,
+  retryPendingDraft,
+  syncConnectedAttemptWorkbench,
+} from '@/connected/workspaceSync';
 import { ScreenContainer } from '@/components/templates/ScreenContainer';
 import { EmptyStateLayout } from '@/components/templates/EmptyStateLayout';
 import { AppText } from '@/components/atoms/AppText';
@@ -66,10 +71,14 @@ function DraftingSession({ grantId, slotKey }: { grantId: string; slotKey: strin
   useEscapeDismiss(mobile && promptsOpen, () => setPromptsOpen(false));
   const [page, setPage] = useState(0);
   const [deleteSection, setDeleteSection] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState('');
   const [detailTitle, setDetailTitle] = useState<string | null>(null);
   const [detailDraftText, setDetailDraftText] = useState('');
   const [detailCustomDesc, setDetailCustomDesc] = useState('');
-  const [detailNotice, setDetailNotice] = useState('');
+  const [detailNotice, setDetailNotice] = useState<{
+    kind: 'saved' | 'syncing' | 'error';
+    text: string;
+  } | null>(null);
 
   const query = useProposalDraft(grantId, slotKey);
   const mutation = useMutateProposalSections(grantId);
@@ -83,6 +92,10 @@ function DraftingSession({ grantId, slotKey }: { grantId: string; slotKey: strin
   const { projectId: activeProjectId, application: activeApp } = useWorkAttempt(grantId);
   const nickname = useWorkspaceStore((state) => state.nickname);
   const recordActivity = useProgressStore((state) => state.recordActivity);
+  const pendingDraft = usePendingSyncStore((state) =>
+    activeApp ? state.entries[activeApp.id] : undefined
+  );
+  const [retryingPending, setRetryingPending] = useState(false);
 
   useEffect(() => {
     if (local.attachments.length > 0 && prevAttachmentCount.current === 0) {
@@ -137,6 +150,7 @@ function DraftingSession({ grantId, slotKey }: { grantId: string; slotKey: strin
 
   const completeCount = sectionItems.filter((item) => item.completionPct >= 100).length;
   const allComplete = sectionItems.length > 0 && completeCount === sectionItems.length;
+  const missingFunder = activeApp?.missingFunderRequirements ?? [];
   const pageCount = Math.max(1, Math.ceil(sectionItems.length / 3));
   const currentPage = Math.min(page, pageCount - 1);
   const trackReqs =
@@ -155,7 +169,7 @@ function DraftingSession({ grantId, slotKey }: { grantId: string; slotKey: strin
     setDetailTitle(item.title);
     setDetailDraftText(item.text);
     setDetailCustomDesc(item.description);
-    setDetailNotice('');
+    setDetailNotice(null);
   };
 
   const syncDraftChange = async (commitSummary: string) => {
@@ -226,13 +240,102 @@ function DraftingSession({ grantId, slotKey }: { grantId: string; slotKey: strin
             {DRAFTING_COPY.title}
           </AppText>
           <StatusBadge
-            label={`${completeCount}/${sectionItems.length} sections complete`}
-            variant={allComplete ? 'verified' : 'pending'}
+            label={
+              missingFunder.length > 0
+                ? `${completeCount}/${sectionItems.length} outline · ${missingFunder.length} funder req missing`
+                : `${completeCount}/${sectionItems.length} outline complete`
+            }
+            variant={allComplete && missingFunder.length === 0 ? 'verified' : 'pending'}
             style={styles.fullWidth}
           />
         </View>
         <GrantContext grantId={grantId} />
         <WorkspaceStudioBar />
+        {isApiMode && activeApp && pendingDraft ? (
+          <View
+            testID="pending-sync-banner"
+            style={[
+              styles.card,
+              {
+                backgroundColor: theme.surface,
+                borderColor: pendingDraft.isConflict ? theme.failureText : theme.border,
+              },
+            ]}
+          >
+            <View style={styles.panelHeader}>
+              <StatusBadge
+                label={
+                  pendingDraft.status === 'syncing'
+                    ? 'Syncing…'
+                    : pendingDraft.isConflict
+                      ? 'Revision conflict'
+                      : 'Not synced'
+                }
+                variant={
+                  pendingDraft.isConflict
+                    ? 'failure'
+                    : pendingDraft.status === 'syncing'
+                      ? 'pending'
+                      : 'failure'
+                }
+              />
+              <AppText variant="caption" color="muted">
+                Saved locally for recovery (base v{pendingDraft.baseVersion})
+              </AppText>
+            </View>
+            {pendingDraft.lastError ? (
+              <AppText color="failureText" accessibilityRole="alert">
+                {pendingDraft.lastError}
+              </AppText>
+            ) : null}
+            <View style={styles.actions}>
+              <AppButton
+                size="sm"
+                variant="primary"
+                label="Retry save"
+                isLoading={retryingPending}
+                onPress={() => {
+                  if (!api || !activeApp) return;
+                  setRetryingPending(true);
+                  void retryPendingDraft(api, queryClient, activeApp.id, slotKey)
+                    .then(() => {
+                      setDetailNotice({ kind: 'saved', text: 'Local draft synced to workspace.' });
+                    })
+                    .catch((e: unknown) => {
+                      setDetailNotice({
+                        kind: 'error',
+                        text: e instanceof Error ? e.message : 'Unable to reach the server.',
+                      });
+                    })
+                    .finally(() => setRetryingPending(false));
+                }}
+              />
+              <AppButton
+                size="sm"
+                variant="outline"
+                label={pendingDraft.isConflict ? 'Reload server revision' : 'Discard local draft'}
+                onPress={() => {
+                  if (!api || !activeApp) return;
+                  setRetryingPending(true);
+                  void discardPendingDraft(api, queryClient, activeApp.id, slotKey)
+                    .then(() => {
+                      setDetailNotice({
+                        kind: 'saved',
+                        text: 'Restored latest saved server revision.',
+                      });
+                    })
+                    .catch((e: unknown) => {
+                      setDetailNotice({
+                        kind: 'error',
+                        text: e instanceof Error ? e.message : 'Unable to load server revision.',
+                      });
+                    })
+                    .finally(() => setRetryingPending(false));
+                }}
+              />
+            </View>
+          </View>
+        ) : null}
         {detail.data ? (
           <EligibilityPreflightPanel
             grant={detail.data}
@@ -324,7 +427,10 @@ function DraftingSession({ grantId, slotKey }: { grantId: string; slotKey: strin
                       label="Delete"
                       size="sm"
                       disabled={mutation.isPending}
-                      onPress={() => setDeleteSection(item.title)}
+                      onPress={() => {
+                        setDeleteError('');
+                        setDeleteSection(item.title);
+                      }}
                     />
                   </View>
                 </View>
@@ -542,15 +648,25 @@ function DraftingSession({ grantId, slotKey }: { grantId: string; slotKey: strin
                         message: `Updated section requirement: ${selectedItem.title}`,
                       });
                       if (isApiMode && api && activeApp) {
+                        setDetailNotice({ kind: 'syncing', text: 'Saving description…' });
                         void syncDraftChange(`Updated requirement: ${selectedItem.title}`)
-                          .then(() => setDetailNotice('Saved custom section description.'))
+                          .then(() =>
+                            setDetailNotice({
+                              kind: 'saved',
+                              text: 'Saved custom section description.',
+                            })
+                          )
                           .catch((e: unknown) =>
-                            setDetailNotice(
-                              e instanceof Error ? e.message : 'Unable to save description.'
-                            )
+                            setDetailNotice({
+                              kind: 'error',
+                              text: e instanceof Error ? e.message : 'Unable to save description.',
+                            })
                           );
                       } else {
-                        setDetailNotice('Saved custom section description.');
+                        setDetailNotice({
+                          kind: 'saved',
+                          text: 'Saved custom section description.',
+                        });
                       }
                     }}
                   />
@@ -586,17 +702,25 @@ function DraftingSession({ grantId, slotKey }: { grantId: string; slotKey: strin
                       message: `Saved section draft: ${selectedItem.title}`,
                     });
                     if (isApiMode && api && activeApp) {
+                      setDetailNotice({ kind: 'syncing', text: 'Saving section draft…' });
                       void syncDraftChange(`Saved section draft: ${selectedItem.title}`)
                         .then(() =>
-                          setDetailNotice('Section draft saved. Run Audit again before exporting.')
+                          setDetailNotice({
+                            kind: 'saved',
+                            text: 'Section draft saved. Run Audit again before exporting.',
+                          })
                         )
                         .catch((e: unknown) =>
-                          setDetailNotice(
-                            e instanceof Error ? e.message : 'Unable to save section draft.'
-                          )
+                          setDetailNotice({
+                            kind: 'error',
+                            text: e instanceof Error ? e.message : 'Unable to save section draft.',
+                          })
                         );
                     } else {
-                      setDetailNotice('Section draft saved. Run Audit again before exporting.');
+                      setDetailNotice({
+                        kind: 'saved',
+                        text: 'Section draft saved. Run Audit again before exporting.',
+                      });
                     }
                   }}
                 />
@@ -615,19 +739,40 @@ function DraftingSession({ grantId, slotKey }: { grantId: string; slotKey: strin
             </View>
 
             {detailNotice ? (
-              <AppText variant="caption" color="verified" accessibilityLiveRegion="polite">
-                {detailNotice}
+              <AppText
+                variant="caption"
+                color={
+                  detailNotice.kind === 'error'
+                    ? 'failureText'
+                    : detailNotice.kind === 'saved'
+                      ? 'verified'
+                      : 'pending'
+                }
+                accessibilityRole={detailNotice.kind === 'error' ? 'alert' : undefined}
+                accessibilityLiveRegion="polite"
+              >
+                {detailNotice.text}
               </AppText>
             ) : null}
 
-            <AppButton label="Done" variant="ghost" onPress={() => setDetailTitle(null)} />
+            <AppButton
+              label="Done"
+              variant="ghost"
+              onPress={() => {
+                setDetailNotice(null);
+                setDetailTitle(null);
+              }}
+            />
           </ScrollView>
         )}
       </ModalSheetLayout>
 
       <ModalSheetLayout
         visible={Boolean(deleteSection)}
-        onClose={() => setDeleteSection(null)}
+        onClose={() => {
+          setDeleteError('');
+          setDeleteSection(null);
+        }}
         accessibilityLabel="Delete required section"
       >
         <View style={styles.content}>
@@ -638,12 +783,23 @@ function DraftingSession({ grantId, slotKey }: { grantId: string; slotKey: strin
             This removes the requirement from your checklist and changes its completeness score.
             Your chat notes will stay.
           </AppText>
+          {deleteError ? (
+            <AppText color="failureText" align="center" accessibilityRole="alert">
+              {deleteError}
+            </AppText>
+          ) : null}
           {mutation.isError && (
             <AppText color="failure" align="center" accessibilityRole="alert">
               {mutation.error.message}
             </AppText>
           )}
-          <AppButton label="Keep section" onPress={() => setDeleteSection(null)} />
+          <AppButton
+            label="Keep section"
+            onPress={() => {
+              setDeleteError('');
+              setDeleteSection(null);
+            }}
+          />
           <AppButton
             label="Delete section"
             variant="danger"
@@ -651,6 +807,7 @@ function DraftingSession({ grantId, slotKey }: { grantId: string; slotKey: strin
             onPress={() => {
               if (!deleteSection) return;
               const target = deleteSection;
+              setDeleteError('');
               updateWorkbench(slotKey, (current) => removeWorkbenchSection(current, target));
               markContentChanged(slotKey);
               recordActivity(slotKey, {
@@ -661,9 +818,12 @@ function DraftingSession({ grantId, slotKey }: { grantId: string; slotKey: strin
               });
               if (isApiMode && api && activeApp) {
                 void syncDraftChange(`Deleted section: ${target}`)
-                  .then(() => setDeleteSection(null))
+                  .then(() => {
+                    setDeleteError('');
+                    setDeleteSection(null);
+                  })
                   .catch((e: unknown) =>
-                    setSectionError(e instanceof Error ? e.message : 'Unable to delete section.')
+                    setDeleteError(e instanceof Error ? e.message : 'Unable to delete section.')
                   );
               } else if (
                 ENV.DATA_SOURCE !== 'mock' &&

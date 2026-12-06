@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { View, StyleSheet, Linking, Pressable } from 'react-native';
 import { useQueryClient } from '@tanstack/react-query';
 import { useConnectedSession } from '@/connected/ConnectedSessionProvider';
+import { usePendingSyncStore } from '@/connected/pendingDrafts';
+import { useAttemptAudits } from '@/connected/useConnectedHistory';
 import { syncConnectedAttemptWorkbench } from '@/connected/workspaceSync';
 import { ScreenContainer } from '@/components/templates/ScreenContainer';
 import { EmptyStateLayout } from '@/components/templates/EmptyStateLayout';
@@ -14,7 +16,9 @@ import { useProposalDraft } from '@/api/hooks/useProposalDraft';
 import { useAuditStatus } from '@/api/hooks/useAuditScan';
 import { useExportBundle } from '@/api/hooks/useExportBundle';
 import { useDraftStore, EMPTY_DRAFT } from '@/store/useDraftStore';
+import { useBudgetStore } from '@/store/useBudgetStore';
 import { useWorkbenchStore, EMPTY_WORKBENCH } from '@/store/useWorkbenchStore';
+import { buildDefaultBudgetRecord } from '@/utils/budget';
 import { useWorkspaceStore } from '@/store/useWorkspaceStore';
 import { useProgressStore } from '@/store/useProgressStore';
 import { useActiveGrantId } from '@/hooks/useActiveGrantId';
@@ -60,6 +64,13 @@ function ExportSession({ grantId, slotKey }: { grantId: string; slotKey: string 
   const recordActivity = useProgressStore((state) => state.recordActivity);
   const recordExportDownload = useProgressStore((state) => state.recordExportDownload);
   const work = useWorkbenchStore((state) => state.work[slotKey] ?? EMPTY_WORKBENCH);
+  const budgetRecords = useBudgetStore((state) => state.records);
+  const budgetItemCount = (budgetRecords[slotKey] ?? buildDefaultBudgetRecord(slotKey)).items
+    .length;
+  const hasPendingLocalSync = usePendingSyncStore((state) =>
+    Boolean(activeApp?.id && state.entries[activeApp.id])
+  );
+  useAttemptAudits(activeApp?.id, slotKey);
   const draft = useProposalDraft(grantId, slotKey);
   const scan = useAuditStatus(grantId, false, slotKey);
   const mutation = useExportBundle(grantId);
@@ -67,6 +78,7 @@ function ExportSession({ grantId, slotKey }: { grantId: string; slotKey: string 
   const [downloadError, setDownloadError] = useState('');
   const [bundleNotice, setBundleNotice] = useState('');
   const [requestedGrantId, setRequestedGrantId] = useState<string | null>(null);
+  const [savingNarrative, setSavingNarrative] = useState(false);
 
   const activeProject =
     workspace.projects.find((p) => p.id === activeProjectId) ?? workspace.projects[0];
@@ -88,6 +100,10 @@ function ExportSession({ grantId, slotKey }: { grantId: string; slotKey: string 
     profileRevisionId: activeApp?.profileRevisionId ?? activeProject?.currentRevisionId ?? 'latest',
     scanStatus: scan.data?.status,
     running: runningAudit,
+    serverAuditCurrent:
+      ENV.DATA_SOURCE === 'api'
+        ? Boolean(activeApp?.auditPassed) && !hasPendingLocalSync && local.contentRevision === 0
+        : undefined,
   });
 
   if (!grantId || draft.isPending || draft.isError || !draft.data) {
@@ -135,20 +151,6 @@ function ExportSession({ grantId, slotKey }: { grantId: string; slotKey: string 
       const triggered = triggerWebTextDownload(filename, content, mimeType);
       if (canEdit) {
         recordExportDownload(slotKey, localFormat, filename, nickname || 'Founder Lead');
-        if (
-          isApiMode &&
-          api &&
-          activeApp &&
-          (activeApp.status === 'drafting' || activeApp.status === 'review')
-        ) {
-          void syncConnectedAttemptWorkbench(
-            api,
-            queryClient,
-            activeApp.id,
-            slotKey,
-            `Downloaded .${localFormat} export`
-          ).catch(() => {});
-        }
       }
       setDownloadError('');
       setBundleNotice(
@@ -177,6 +179,37 @@ function ExportSession({ grantId, slotKey }: { grantId: string; slotKey: string 
         <GrantContext grantId={grantId} />
         <WorkspaceStudioBar />
         <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+          <AppText variant="h3">
+            Artifact inclusion manifest ({activeApp?.template.version ?? 'v1'})
+          </AppText>
+          <AppText variant="caption" color="muted">
+            Every server format (Markdown, Jupyter Notebook, Word DOCX, PDF) includes:{' '}
+            {work.sections.length}{' '}
+            {work.sections.length === 1 ? 'structured section' : 'structured sections'},{' '}
+            {(work.pitchSlides ?? []).length}{' '}
+            {(work.pitchSlides ?? []).length === 1 ? 'pitch slide' : 'pitch slides'},{' '}
+            {(work.requirementMappings ?? []).length}{' '}
+            {(work.requirementMappings ?? []).length === 1
+              ? 'compliance annex entry'
+              : 'compliance annex entries'}
+            , {budgetItemCount}{' '}
+            {budgetItemCount === 1 ? 'itemized budget line' : 'itemized budget lines'}
+            {local.exportDocument?.trim() ? ', plus your appended custom cover narrative.' : '.'}
+          </AppText>
+          <View style={styles.rowWrap}>
+            <StatusBadge
+              label={
+                activeApp?.auditPassed && !auditStale
+                  ? `Audited ${activeApp.auditScore ?? confidenceScore}%`
+                  : auditStale
+                    ? 'Audit needed before server export'
+                    : `Readiness ${confidenceScore}%`
+              }
+              variant={activeApp?.auditPassed && !auditStale ? 'verified' : 'pending'}
+            />
+          </View>
+        </View>
+        <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
           <AppText variant="h3">Work Slot Multi-Artifact Bundle Composer</AppText>
           <AppText variant="caption" color="muted">
             Active Project: {activeProject?.name ?? activeProjectId} · Pinned Profile:{' '}
@@ -184,38 +217,65 @@ function ExportSession({ grantId, slotKey }: { grantId: string; slotKey: string 
             {work.sections.length}
           </AppText>
           {bundleNotice ? <AppText color="verified">{bundleNotice}</AppText> : null}
-          <AppButton
-            size="sm"
-            variant="outline"
-            label="Load Active Work Slot Bundle into Export"
-            disabled={!canEdit}
-            onPress={() => {
-              const serialized = fullArtifactBundleText(work, activeProjectName, activeRevisionId);
-              setDocument(slotKey, serialized);
-              recordActivity(slotKey, {
-                actor: nickname || 'Founder Lead',
-                agent: 'system',
-                message: 'Loaded work slot bundle into Export',
-              });
-              setDownloadError('');
-              setBundleNotice(
-                'Loaded Narrative, Pitch Deck Slide Outline, and Requirement Compliance Annex into Export.'
-              );
-              if (isApiMode && api && activeApp) {
-                void syncConnectedAttemptWorkbench(
-                  api,
-                  queryClient,
-                  activeApp.id,
-                  slotKey,
-                  'Loaded work slot bundle into Export'
-                ).catch((e: unknown) =>
-                  setDownloadError(
-                    e instanceof Error ? e.message : 'Unable to save export narrative.'
-                  )
+          <View style={styles.rowWrap}>
+            <AppButton
+              size="sm"
+              variant="outline"
+              label="Load Active Work Slot Bundle into Export"
+              disabled={!canEdit}
+              onPress={() => {
+                const serialized = fullArtifactBundleText(
+                  work,
+                  activeProjectName,
+                  activeRevisionId
                 );
-              }
-            }}
-          />
+                setDocument(slotKey, serialized);
+                recordActivity(slotKey, {
+                  actor: nickname || 'Founder Lead',
+                  agent: 'system',
+                  message: 'Loaded work slot bundle into Export',
+                });
+                setDownloadError('');
+                setBundleNotice(
+                  'Loaded custom cover note into the editor below. Save narrative if exporting from the server.'
+                );
+              }}
+            />
+            {isApiMode &&
+            api &&
+            activeApp &&
+            canEdit &&
+            (activeApp.status === 'drafting' || activeApp.status === 'review') ? (
+              <AppButton
+                size="sm"
+                variant="outline"
+                label="Save custom cover note"
+                isLoading={savingNarrative}
+                onPress={() => {
+                  setSavingNarrative(true);
+                  setDownloadError('');
+                  void syncConnectedAttemptWorkbench(
+                    api,
+                    queryClient,
+                    activeApp.id,
+                    slotKey,
+                    'Updated custom export cover note'
+                  )
+                    .then(() => {
+                      setBundleNotice(
+                        'Saved custom cover note to new revision. Run Audit again before server export.'
+                      );
+                    })
+                    .catch((e: unknown) =>
+                      setDownloadError(
+                        e instanceof Error ? e.message : 'Unable to save export narrative.'
+                      )
+                    )
+                    .finally(() => setSavingNarrative(false));
+                }}
+              />
+            ) : null}
+          </View>
           <View style={styles.rowWrap}>
             <AppButton
               size="sm"
